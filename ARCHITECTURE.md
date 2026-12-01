@@ -1,0 +1,108 @@
+# ParcelPath Architecture
+
+## Finalized scope
+
+The system uses four business microservices, REST communication, and three separate infrastructure applications. A single local PostgreSQL container hosts four isolated service databases. The approved baseline is Java 21, Spring Boot 4.1.3, and Spring Cloud 2025.1.5, which is compatible with Boot 4.1.x. There is no broker, cache, orchestration platform, or external notification provider in the initial system.
+
+## Logical architecture
+
+```mermaid
+flowchart LR
+  Student[Student client] --> GW[API Gateway]
+  Staff[Receptionist / Admin client] --> GW
+  GW -->|auth and users| US[User Service]
+  GW -->|parcels, ready, history, public pickup APIs| PS[Parcel Service]
+  GW -->|notification reads| NS[Notification Service]
+  PS -->|internal REST: eligibility, issue, verify| PUS[Pickup Service]
+  PS -->|durable outbox dispatch / REST retry| NS
+  subgraph PG[Single local PostgreSQL container]
+    UDB[(parcelpath_users)]
+    PDB[(parcelpath_parcels)]
+    PUDB[(parcelpath_pickups)]
+    NDB[(parcelpath_notifications)]
+  end
+  US --> UDB
+  PS --> PDB
+  PUS --> PUDB
+  NS --> NDB
+  GW -. service discovery .-> E[Eureka Server]
+  US -. register .-> E
+  PS -. register .-> E
+  PUS -. register .-> E
+  NS -. register .-> E
+  GW -. traces .-> Z[Zipkin]
+  US -. traces .-> Z
+  PS -. traces .-> Z
+  PUS -. traces .-> Z
+  NS -. traces .-> Z
+```
+
+Public Gateway routes are `/api/v1/auth/**` and `/api/v1/users/**` to User Service, `/api/v1/parcels/**` (including both pickup operations) to Parcel Service, and `/api/v1/notifications/**` to Notification Service. There is no public `/pickup/**` route. Pickup Service is internal and discovered by Parcel Service. Clients do not call internal service addresses directly.
+
+## Service responsibilities
+
+### User Service
+
+- Owns accounts, active state, password hashes, and exactly one role per account.
+- Authenticates by `universityId` and password and issues signed JWT access tokens.
+- JWT claims include `sub` (user UUID), singular `role`, `iss`, `aud`, `iat`, and `exp`. The signing algorithm is HS256. A strong random secret is supplied through environment configuration, is excluded from source control, and is rotated by replacing the configured secret under a planned operational procedure. Token expiry is one hour by default for the initial design; it is configurable.
+
+### Parcel Service
+
+- Owns parcel, status history, collection, registration idempotency, and notification outbox data.
+- Registration creates a parcel in `RECEIVED` and an initial history entry. It does not notify the student.
+- Receptionist explicitly invokes the ready action. In one local transaction Parcel Service changes `RECEIVED` to `AWAITING_PICKUP`, appends status history, and records a notification outbox event. Only this transition triggers a `PARCEL_READY` notification.
+- Enforces student ownership on every student parcel read and applies staff role checks.
+- Exposes both public pickup endpoints, and coordinates with Pickup Service internally for OTP issuance and verification.
+- Completes collection by changing `AWAITING_PICKUP` to `COLLECTED` and inserting status history and one collection record in a local transaction.
+
+### Pickup Service
+
+- Owns OTP lifecycle and verification operation audit. It is not exposed through public Gateway routes.
+- Generates cryptographically random six-digit values. It stores an HMAC-SHA256 digest using a server-side secret, never plaintext; for safe same-key retry of a timed-out issuance response, it may retain a short-lived authenticated-encrypted response copy, keyed separately and deleted at expiry/replacement. Neither OTP plaintext nor digest is returned to reception staff or logged.
+- Enforces five-minute expiry, at most five failed attempts, and a 30-second resend cooldown. Issuing a replacement invalidates the prior active OTP.
+- Atomically verifies and redeems an OTP once. It stores the operation key, a request fingerprint, and the result so same-key retry is safe and a different request cannot replay it.
+
+### Notification Service
+
+- Owns durable in-app notification records and student list/read operations.
+- Accepts idempotent ready-notification requests keyed by outbox event ID. External email and SMS are out of scope.
+
+### Infrastructure
+
+- **Eureka Server:** service registration and discovery.
+- **API Gateway:** routes public traffic, validates JWTs, applies basic edge rate limits, and propagates trace context. Each service also validates authorization and resource ownership.
+- **Zipkin:** receives Micrometer Tracing spans. Passwords, JWTs, OTPs, hashes, and sensitive personal data must not enter logs or spans.
+- **PostgreSQL:** one local container with four databases and distinct service credentials. Eureka, Gateway, and Zipkin are separate applications/containers.
+
+## User Service implementation status
+
+User Service implements account persistence and Admin APIs, universityId/password authentication, BCrypt hashing, HS256 JWT issue/validation, stateless authorization, Flyway migrations, and UTC handling. It reads database/JWT settings from environment configuration and validates the schema against Flyway. Eureka registration is deferred to infrastructure work; other business services remain unimplemented.
+
+## Communication flows
+
+1. **Authentication:** client posts `{universityId,password}` through Gateway to User Service. User Service verifies a password hash and returns an HS256 JWT. Validators check signature, issuer, audience, role, and expiry.
+2. **Intake:** receptionist submits parcel details and a student UUID to Parcel Service. Parcel Service validates identity under the agreed trusted-ID policy, creates `RECEIVED` and initial status history. No ready notification is sent yet.
+3. **Ready and notification:** receptionist calls the ready endpoint. Parcel Service commits the transition to `AWAITING_PICKUP`, history entry, and outbox event together. A lightweight scheduled dispatcher sends the event to Notification Service via REST. Notification Service deduplicates by event ID; temporary failures are retried with bounded backoff.
+4. **OTP issuance:** student requests an OTP through Parcel Service. Parcel Service verifies parcel ownership and `AWAITING_PICKUP`, then calls Pickup Service. The code is returned only to the student. A repeated same-key request returns the same issuance result during the OTP validity window; a fresh key during the cooldown returns `429` and `Retry-After`.
+5. **Counter collection:** receptionist submits OTP and `Idempotency-Key` to Parcel Service. Parcel Service checks state, requests atomic verification from Pickup Service using the same operation ID, then commits `COLLECTED`, history, and collection record in a local transaction.
+
+## Transactions, idempotency, and failure handling
+
+There is no distributed ACID transaction across service databases. The ready transition and outbox intent are atomic in Parcel Service; notification persistence is atomic in Notification Service; OTP generation or redemption is atomic in Pickup Service; and collection status/history/record are atomic in Parcel Service.
+
+Idempotency keys are scoped by service, operation/route, and authenticated actor. A key is bound to a keyed HMAC fingerprint of the canonical request, so a database dump cannot be used to brute-force a six-digit OTP from the fingerprint. Same key and same request returns the original status/body; same key with a different request returns `409 Conflict`. Unique constraints and transactional insert-or-read behavior handle concurrent duplicates safely. Intake keys are retained for 24 hours after completion. OTP issuance keys and encrypted response copies are retained until the OTP expires (at most five minutes), while OTP audit rows follow the project's audit retention. Pickup verification operation records are retained with OTP audit data so a post-failure retry can resolve the original result.
+
+If an OTP issuance response times out, the student retries with the same key and same request to receive the same code/expiry; a new key within the 30-second cooldown returns `429` and `Retry-After`. A replacement request invalidates the previous code only when the new issuance commits. If OTP redemption succeeds but Parcel Service fails to commit collection, retrying the same verification key returns the prior verification success and Parcel Service completes the local transition. Different keys cannot redeem that OTP. If automatic retry cannot recover, staff may issue a replacement only after confirming no collection exists. No cross-service atomicity is claimed.
+
+## Concurrent pickup protection
+
+- Pickup Service checks OTP status, expiry, and attempt count and changes `ACTIVE` to `REDEEMED` atomically. A conditional update/row lock plus unique operation record permits one redemption. Same-key duplicates resolve to one recorded result; different keys cannot reuse the code.
+- Parcel Service uses JPA `@Version` and requires current state `AWAITING_PICKUP`. It writes the transition, exactly one collection row, and one collection history entry in one transaction. A unique constraint on `collections.parcel_id` is a final guard.
+- Two distinct concurrent attempts may both reach verification races, but only one operation can redeem the OTP and only one parcel transition can commit. Losers receive `409 Conflict` (or invalid/replayed OTP response according to recorded state); no duplicate collection/history rows are written.
+
+## Load-test scenarios
+
+**A. Normal load test:** send 100 concurrent requests mixed across parcel listing, parcel details, and notification reads. Record request mix, throughput, latency percentiles, and HTTP errors with the environment and data volume. No latency threshold or performance result is asserted in Phase 0.
+
+**B. Concurrency correctness test:** launch multiple simultaneous pickup attempts against the same eligible parcel/OTP. Assert exactly one successful collection, exactly one collection record, and exactly one `COLLECTED` status-history entry. Include repeated same-key and different-key attempts.

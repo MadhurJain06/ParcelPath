@@ -1,0 +1,128 @@
+# ParcelPath API Design
+
+## Conventions and routing
+
+Approved stack baseline: Java 21, Spring Boot 4.1.3, and Spring Cloud 2025.1.5. Public base path is `/api/v1`; all calls go through Gateway. Gateway routes `/api/v1/auth/**` and `/api/v1/users/**` to User Service, `/api/v1/parcels/**` (including both pickup operations) to Parcel Service, and `/api/v1/notifications/**` to Notification Service. There is no public `/pickup/**` route. Parcel Service calls Pickup Service internally over REST.
+
+Protected calls use `Authorization: Bearer <JWT>`. JWT claims are `sub` (UUID), singular `role`, `iss`, `aud`, `iat`, `exp`; signing is HS256. Services enforce role and ownership independently. JSON uses camelCase; list endpoints are paginated. Errors include timestamp, status, code, message, and traceId.
+
+For idempotent operations, `Idempotency-Key` is scoped by operation and actor and bound to a keyed HMAC fingerprint of the canonical request (including an OTP if present), avoiding offline guessing from a database dump. Same key/same request returns original status and body; same key/different request returns `409`. Concurrent same-key requests resolve to one committed result. Intake keys live 24 hours after completion; OTP issuance keys and encrypted retry response last no longer than the five-minute OTP; verification operation rows follow OTP audit retention. Notification deduplicates on outbox event ID.
+
+## Public endpoint list
+
+| Method and path | Owning service | Authorization | Purpose |
+| --- | --- | --- | --- |
+| `POST /api/v1/auth/login` | User | Public, rate limited | Login with universityId/password; issue JWT |
+| `POST /api/v1/users` | User | Admin | Create user with exactly one role |
+| `GET /api/v1/users/{userId}` | User | Admin or self | Read safe profile fields |
+| `PATCH /api/v1/users/{userId}/active` | User | Admin | Activate/deactivate account |
+| `PUT /api/v1/users/{userId}/role` | User | Admin | Set the user's single role |
+| `POST /api/v1/parcels` | Parcel | Receptionist, Admin | Register parcel in `RECEIVED`; no notification yet |
+| `PATCH /api/v1/parcels/{parcelId}/ready` | Parcel | Receptionist, Admin | Transition `RECEIVED` to `AWAITING_PICKUP`; enqueue notification |
+| `GET /api/v1/parcels` | Parcel | Student (own only); staff search | Paginated parcel list |
+| `GET /api/v1/parcels/{parcelId}` | Parcel | Student (owner); Receptionist/Admin | Parcel details |
+| `GET /api/v1/parcels/{parcelId}/history` | Parcel | Student (owner); Receptionist/Admin | Status history |
+| `POST /api/v1/parcels/{parcelId}/pickup-otp` | Parcel (coordinates Pickup) | Student (owner) | Issue six-digit OTP; plaintext returned only to student |
+| `POST /api/v1/parcels/{parcelId}/pickup-verifications` | Parcel (coordinates Pickup) | Receptionist, Admin | Verify OTP and complete collection |
+| `GET /api/v1/notifications` | Notification | Student (own only) | List own in-app notifications |
+| `PATCH /api/v1/notifications/{notificationId}/read` | Notification | Student (owner) | Mark own notification read |
+
+Internal service operations, including OTP create/verify, use service discovery and service credentials; they are not public Gateway endpoints.
+
+## Example requests and responses
+
+### Login
+
+`POST /api/v1/auth/login`
+
+```json
+{"universityId":"s123456","password":"example-secret"}
+```
+
+`200 OK`
+
+```json
+{"accessToken":"<signed-jwt>","tokenType":"Bearer","expiresIn":3600,"user":{"id":"be9d2e6e-815e-4a01-82b9-68289ed746dd","displayName":"A. Student","role":"STUDENT"}}
+```
+
+### Register parcel (initial status only)
+
+`POST /api/v1/parcels`, Receptionist/Admin JWT, `Idempotency-Key: intake-2026-00042`.
+
+```json
+{"studentId":"be9d2e6e-815e-4a01-82b9-68289ed746dd","carrier":"Campus Post","carrierReference":"CP-88310","description":"Small parcel"}
+```
+
+`201 Created`
+
+```json
+{"id":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef","trackingCode":"PP-2026-000042","studentId":"be9d2e6e-815e-4a01-82b9-68289ed746dd","status":"RECEIVED","receivedAt":"2026-12-01T10:30:00Z","readyAt":null,"version":0}
+```
+
+### Mark ready
+
+`PATCH /api/v1/parcels/0a86e129-a2fa-4f1f-9eb4-af124317c3ef/ready`, Receptionist/Admin JWT. The request can be empty; it may include an optional reason.
+
+`200 OK`
+
+```json
+{"id":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef","status":"AWAITING_PICKUP","readyAt":"2026-12-01T10:35:00Z","version":1}
+```
+
+This transaction appends status history and creates the outbox event. A repeated transition is a `409` unless the same idempotency key is replayed.
+
+### Student list
+
+`GET /api/v1/parcels?page=0&size=20` with Student JWT. No student ID query parameter is accepted for student access.
+
+```json
+{"items":[{"id":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef","trackingCode":"PP-2026-000042","status":"AWAITING_PICKUP","receivedAt":"2026-12-01T10:30:00Z"}],"page":0,"size":20,"totalItems":1}
+```
+
+### Request OTP
+
+`POST /api/v1/parcels/0a86e129-a2fa-4f1f-9eb4-af124317c3ef/pickup-otp` as the owning Student, with an issuance `Idempotency-Key`.
+
+`201 Created`
+
+```json
+{"otp":"483921","expiresAt":"2026-12-01T10:40:00Z","parcelId":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef"}
+```
+
+Expiry is five minutes from issue. The response is student-only; staff responses never contain OTP or digest. Same key and same request during validity returns the same issuance result. New key inside 30-second cooldown gets `429` with `Retry-After`. After cooldown a new issuance replaces and invalidates the previous active code.
+
+### Verify and collect
+
+`POST /api/v1/parcels/0a86e129-a2fa-4f1f-9eb4-af124317c3ef/pickup-verifications` as Receptionist/Admin with a stable `Idempotency-Key`.
+
+```json
+{"otp":"483921"}
+```
+
+`200 OK`
+
+```json
+{"parcelId":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef","status":"COLLECTED","collectedAt":"2026-12-01T10:36:00Z","verifiedBy":"a13f9cac-1aa2-4f35-a715-fac75a04c048","version":2}
+```
+
+Same key/same request returns the original result; same key/different OTP returns `409`. Concurrent same-key requests return one result. A different key cannot replay a redeemed OTP. If Pickup commits redemption and Parcel Service fails, retry with the same key lets Parcel Service finish its local collection transaction.
+
+### Notifications
+
+`GET /api/v1/notifications?page=0&size=20` returns only the JWT subject's notifications:
+
+```json
+{"items":[{"id":"0fdc4a54-891d-4ad9-96b5-8f814e902219","type":"PARCEL_READY","title":"Parcel ready for pickup","message":"A parcel is ready at reception.","parcelId":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef","createdAt":"2026-12-01T10:35:01Z","readAt":null}],"page":0,"size":20,"totalItems":1}
+```
+
+`PATCH /api/v1/notifications/{notificationId}/read` returns `200 OK` with `{ "id": "...", "readAt": "..." }`; repeated updates are idempotent.
+
+## Errors
+
+Use `400` for malformed input, `401` for invalid/expired authentication, `403` for role/ownership denial, `404` for absent/hidden resources, `409` for state/version/idempotency conflicts, `422` for incorrect/expired/replayed OTP, and `429` for cooldown/attempt/rate limits. OTP outcomes must be specific enough for client behavior without exposing code/hash. All errors include trace ID and omit internal stack traces/secrets.
+
+## User Service implementation status
+
+Implemented routes: login, Admin user creation, self/Admin profile lookup, Admin activation/deactivation, and Admin singular-role assignment. Responses contain safe account fields and never include password hashes. Remaining endpoints in the public endpoint table belong to later service phases and are not implemented yet.
+
+The endpoint table marks login as rate limited, but no login rate limiter is active in User Service. Apply the limit at Gateway when that service is implemented, after an approved threshold is selected.

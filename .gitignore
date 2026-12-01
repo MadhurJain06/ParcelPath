@@ -1,0 +1,16 @@
+# Local environment and secret files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Java / Maven build outputs
+**/target/
+**/build/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
