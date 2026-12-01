@@ -26,7 +26,7 @@ Each account has exactly one role: `ADMIN`, `RECEPTIONIST`, or `STUDENT`. Login 
 | FR-12 | Only the student receives the OTP in the issuance response. Receptionist-facing responses never expose code or digest. | Must |
 | FR-13 | Parcel Service exposes public OTP request and verification routes and coordinates with internal Pickup Service. | Must |
 | FR-14 | Successful OTP verification permits a single transition to `COLLECTED`, with exactly one collection record and one collection history entry. | Must |
-| FR-15 | Notification Service stores idempotent in-app ready notifications; students can list and mark their own notifications read. | Must |
+| FR-15 | Notification Service stores idempotent in-app ready notifications; students can list all, list unread, and mark only their own notifications read. | Must |
 | FR-16 | APIs return consistent validation/authentication/authorization/conflict/rate-limit errors and trace IDs. | Must |
 | FR-17 | Provide OpenAPI descriptions for service APIs. | Should |
 
@@ -40,7 +40,7 @@ Each account has exactly one role: `ADMIN`, `RECEPTIONIST`, or `STUDENT`. Login 
 | NFR-04 | Concurrency | Parcel updates use JPA `@Version`; state precondition and unique constraints prevent duplicate collection; OTP can be redeemed only once. |
 | NFR-05 | Auditability | Preserve parcel history, collection, and OTP verification outcomes without plaintext OTP. |
 | NFR-06 | Data ownership | Four business services own isolated databases and credentials; no cross-service table access, join, or foreign key. Cross-service references use UUIDs. |
-| NFR-07 | Resilience | Ready-event outbox is durable and retried; Pickup REST connect/read timeouts are bounded at 2/5 seconds; same-key retry can recover a partial pickup operation. |
+| NFR-07 | Resilience | Ready-event outbox is durable and retried for at most five attempts with capped backoff; Pickup REST connect/read timeouts are bounded at 2/5 seconds; same-key retry can recover a partial pickup operation. |
 | NFR-08 | Observability | Micrometer trace context flows through Gateway and REST calls to Zipkin; secrets are excluded from logs/spans. |
 | NFR-09 | Automated verification | Plan JUnit 5/Mockito unit tests plus persistence, security, integration, and concurrency correctness checks. |
 | NFR-10 | Load demonstration | Run normal-load and concurrency-correctness scenarios at 100 concurrent requests/attempts and record measured outcomes. No performance SLA is promised. |
@@ -70,4 +70,4 @@ Keys are scoped by operation/route and actor, bound to a canonical request finge
 
 ## User Service implementation status
 
-Implemented requirements include User Service APIs/authentication, the one-time Admin bootstrap, the core Parcel Service routes, and Pickup/collection requirements FR-09–FR-14. Parcel Service enforces JWT role/ownership, but `studentId` is opaque and is not checked against User Service in this phase; FR-03's existing-student validation remains incomplete pending the identity contract. Notification delivery, outbox dispatch, and immediate revocation of existing JWTs remain later work or policy decisions. Eureka, Gateway, tracing, and 100-request load demonstrations also remain future work.
+Implemented requirements include User Service APIs/authentication, the one-time Admin bootstrap, Parcel and Pickup/collection routes, and in-app Notification Service delivery/read APIs. Parcel Service enforces JWT role/ownership, but `studentId` is opaque and is not checked against User Service in this phase; FR-03's existing-student validation remains incomplete pending the identity contract. Eureka, Gateway, tracing, and 100-request load demonstrations remain future work.

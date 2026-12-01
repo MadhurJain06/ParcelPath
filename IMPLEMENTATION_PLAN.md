@@ -1,6 +1,6 @@
 # ParcelPath Implementation Plan
 
-Phase 0 has been approved. Implementation proceeds service by service; this update records the User Service work and does not start other business microservices.
+Phase 0 has been approved. Implementation proceeds service by service; status below tracks the completed User, Parcel, Pickup, and Notification work.
 
 ## Phase 0 — Requirements and architecture (finalized for review)
 
@@ -18,7 +18,7 @@ Deliver and approve the seven source-of-truth documents. **Complete.**
 - Create one PostgreSQL container initialized with four databases and distinct service users/credentials.
 - Add separate Eureka, API Gateway, and Zipkin applications/containers plus Docker Compose.
 - Create business service skeletons with health endpoints, discovery, tracing, OpenAPI, and separate migrations.
-- PostgreSQL Compose and four databases already exist; User Service has a Flyway migration. Eureka/Gateway/Zipkin and other service skeletons remain unimplemented.
+- PostgreSQL Compose and four databases already exist; User, Parcel, Pickup, and Notification services have Flyway migrations. Eureka/Gateway/Zipkin remain unimplemented.
 - Dependency: Phase 1 version/config decisions.
 
 ## Phase 3 — User Service and authentication
@@ -31,8 +31,8 @@ Deliver and approve the seven source-of-truth documents. **Complete.**
 ## Phase 4 — Parcel Service core and ready/outbox flow
 
 - Implement registration as `RECEIVED`, explicit `/ready` transition, status history, outbox event, student ownership filters, staff search, and optimistic locking.
-- Implement Notification Service API contract/idempotent persistence and Parcel outbox dispatcher; they can be developed in parallel after contracts are fixed.
-- Core Parcel Service endpoints, schema, JWT authorization, status history, outbox persistence, registration idempotency, and PostgreSQL concurrency tests are implemented. Pickup/collection is now implemented in Phase 5; outbox delivery and identity lookup remain unimplemented.
+- Notification Service API, event deduplication, Flyway schema, Student authorization and Parcel outbox dispatcher are implemented. Delivery is capped at five attempts; exhausted events require manual operational recovery.
+- Core Parcel Service endpoints, schema, JWT authorization, status history, outbox persistence/dispatch, registration idempotency, and PostgreSQL concurrency tests are implemented. Pickup/collection is implemented in Phase 5; identity lookup remains unimplemented.
 - Dependency: Phase 3 identity and roles.
 
 ## Phase 5 — Pickup Service and public Parcel orchestration

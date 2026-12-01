@@ -32,6 +32,8 @@ The following architectural and product decisions were explicitly approved in th
 
 ## Security and retry details
 
+- Ready-event delivery uses a scheduled Parcel dispatcher and the existing shared `X-ParcelPath-Service-Token`. It claims rows with `FOR UPDATE SKIP LOCKED`, calls Notification Service with 2-second connect/5-second read timeouts, and allows five attempts with exponential delay capped at 30 seconds. Exhausted rows remain undelivered with a sanitized error and are not retried automatically. Notification's unique `source_event_id` handles duplicate or ambiguous delivery responses. Manual replay tooling is deferred.
+
 - HS256 secret, OTP HMAC secret, and OTP response-encryption key are separate strong random environment-supplied secrets, excluded from source control and logs. Basic local development may use an untracked environment file; deployment secret injection/rotation procedure must be defined before deployment.
 - Token default expiry is one hour. Validators require expected issuer and audience as well as valid signature and expiry.
 - OTP issuance supports an idempotency key. Because a timed-out response must be reproducible without persisting plaintext, Pickup Service may keep an authenticated-encrypted response copy until the five-minute expiry; the HMAC digest remains the verification value. Same-key retry returns the same code/expiry. A new key inside cooldown receives `429 Retry-After`; replacement invalidates old code only when replacement succeeds.

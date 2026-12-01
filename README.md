@@ -1,6 +1,6 @@
 # ParcelPath
 
-ParcelPath is a university campus parcel management system for registering deliveries, notifying students, issuing pickup OTPs, and recording counter collection. Phase 0 is approved. User Service, Parcel Service core, and Pickup Service with Parcel-owned pickup orchestration are implemented with database migrations and automated tests. Notification Service and Eureka/Gateway/Zipkin remain unimplemented.
+ParcelPath is a university campus parcel management system for registering deliveries, notifying students, issuing pickup OTPs, and recording counter collection. Phase 0 is approved. User, Parcel, Pickup, and Notification Services are implemented with independent databases and migrations. Eureka, API Gateway, and Zipkin remain unimplemented.
 
 ## Objectives
 
@@ -21,6 +21,15 @@ Receptionist registration creates `RECEIVED`. A receptionist explicitly marks th
 
 Four business services own separate databases: User, Parcel, Pickup, and Notification. A single local PostgreSQL container hosts the four isolated databases `parcelpath_users`, `parcelpath_parcels`, `parcelpath_pickups`, and `parcelpath_notifications`; services use separate credentials and never access another service's tables. Eureka, API Gateway, and Zipkin remain separate infrastructure applications/containers. Public pickup endpoints are routed to Parcel Service, which coordinates with Pickup Service internally over REST. Notifications are in-app only.
 
+Notification Service stores in-app parcel-ready notices. Parcel Service's transactional outbox delivers events through a shared-token-protected internal endpoint. Delivery is at-least-once, Notification deduplicates by event ID, and Parcel makes at most five attempts. Students can list, filter to unread, and mark their own notifications read.
+
+### Start locally
+
+1. Copy `.env.example` to `.env`, set all database passwords to match the existing PostgreSQL volume, and set `PARCELPATH_INTERNAL_SERVICE_TOKEN` to a random value of at least 32 characters. Set `NOTIFICATION_DB_USERNAME=notification_service` and `NOTIFICATION_DB_URL=jdbc:postgresql://localhost:5432/parcelpath_notifications`. Use the JWT secret, issuer, and audience already configured for User Service.
+2. Start PostgreSQL with `docker compose up -d postgres` from the project root.
+3. In separate terminals, run `mvn spring-boot:run` from `services/user-service`, `services/notification-service`, and `services/parcel-service`. They load the root `.env`; the services listen on 8081, 8084, and 8082 respectively. Flyway applies the Notification V1 migration; existing databases and migrations are preserved.
+4. In Postman, log in at `POST http://localhost:8081/api/v1/auth/login` and keep the Student token. With a Receptionist/Admin token, register a parcel and call `PATCH http://localhost:8082/api/v1/parcels/{parcelId}/ready`; Parcel writes the outbox event and its dispatcher delivers it automatically. Then call `GET http://localhost:8084/api/v1/notifications` or `/api/v1/notifications/unread` with the Student token. Mark a notification read with `PATCH http://localhost:8084/api/v1/notifications/{notificationId}/read`.
+
 ## Approved technology choices
 
 Java 21, Spring Boot 4.1.3, Spring Cloud 2025.1.5, Maven, PostgreSQL, Spring Data JPA, Spring Security with JWT, REST, Netflix Eureka, Spring Cloud Gateway, JUnit 5, Mockito, Springdoc OpenAPI, Micrometer Tracing with Zipkin, and Docker Compose. Spring Cloud 2025.1.5 supports Boot 4.1.x. No Kafka, Redis, Kubernetes, or external email/SMS is in scope.
@@ -38,7 +47,7 @@ No performance result or latency guarantee is claimed before measurement. See [A
 
 ## Phase status
 
-Phase 0 is approved. User Service core and its one-time Admin bootstrap, Parcel Service core, and Pickup Service/collection workflow are implemented. Notification Service delivery, Eureka/Gateway/Zipkin and distributed tracing remain for later phases.
+Phase 0 is approved. User Service core and its one-time Admin bootstrap, Parcel Service core and outbox delivery, Pickup Service/collection workflow, and Notification Service are implemented. Eureka/Gateway/Zipkin and distributed tracing remain for later phases.
 
 ## User Service local setup
 

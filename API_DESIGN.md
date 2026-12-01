@@ -130,6 +130,10 @@ Same key/same request returns the original result; same key/different OTP return
 
 `PATCH /api/v1/notifications/{notificationId}/read` returns `200 OK` with `{ "id": "...", "readAt": "..." }`; repeated updates are idempotent.
 
+`GET /api/v1/notifications/unread?page=0&size=20` has the same response shape and returns only unread records belonging to the authenticated Student. Notification routes require a Student JWT; a notification that is absent or belongs to another student returns `404`.
+
+Parcel Service delivers ready events to `POST /internal/v1/events/parcel-ready`, protected by `X-ParcelPath-Service-Token`. Body: `{"eventId":"<outbox-uuid>","parcelId":"<parcel-uuid>","studentId":"<student-uuid>","trackingCode":"PP-2026-000001"}`. Successful and duplicate deliveries return `204 No Content`; invalid credentials return `401`. This internal route is not a client API or public Gateway route.
+
 ## Errors
 
 Use `400` for malformed input, `401` for invalid/expired authentication, `403` for role/ownership denial, `404` for absent/hidden resources, `409` for state/version/idempotency conflicts, `422` for incorrect/expired/replayed OTP, and `429` for cooldown/attempt/rate limits. OTP outcomes must be specific enough for client behavior without exposing code/hash. All errors include trace ID and omit internal stack traces/secrets.
@@ -141,3 +145,5 @@ Implemented routes: login, Admin user creation, self/Admin profile lookup, Admin
 The endpoint table marks login as rate limited, but no login rate limiter is active in User Service. Apply the limit at Gateway when that service is implemented, after an approved threshold is selected.
 
 Parcel Service core routes are implemented through ready, history, OTP issue, verification, and collection. The student list alias `/api/v1/parcels/my`, exact staff search filters (`studentId`, `status`, `trackingCode`), page size maximum 100, and field limits are implementation additions recorded in DECISIONS.md. `studentId` is accepted as an opaque UUID in this phase; User Service does not validate the referenced student.
+
+Notification Service implements Student list, unread, and mark-read APIs, plus its token-protected internal event endpoint. The Parcel dispatcher allows five attempts with exponential delay capped at 30 seconds; exhausted outbox records remain available for inspection.

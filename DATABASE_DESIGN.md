@@ -49,7 +49,7 @@ The table is created by `V2__add_parcel_collections.sql` with the Pickup/collect
 
 ### `notification_outbox`
 
-`id UUID PK`; `event_type` (`PARCEL_READY`); `aggregate_id` parcel UUID; `payload JSONB` containing parcel/student UUIDs and tracking code; `created_at`; `attempt_count`; `next_attempt_at`; `delivered_at` nullable; `last_error` sanitized/bounded nullable. A parcel-ready transition inserts the outbox row in the same transaction. Index pending rows for dispatch. The event ID is Notification Service's deduplication key. Delivery is not implemented in this phase.
+`id UUID PK`; `event_type` (`PARCEL_READY`); `aggregate_id` parcel UUID; `payload JSONB` containing parcel/student UUIDs and tracking code; `created_at`; `attempt_count`; `next_attempt_at`; `delivered_at` nullable; `last_error` sanitized/bounded nullable. A parcel-ready transition inserts the outbox row in the same transaction. Index pending rows for dispatch. The event ID is Notification Service's deduplication key. Parcel dispatch makes up to five attempts with exponential delays capped at 30 seconds. Exhausted rows remain undelivered and excluded from automatic dispatch; the existing schema is unchanged.
 
 ### `request_idempotency`
 
@@ -71,7 +71,7 @@ The table is created by `V2__add_parcel_collections.sql` with the Pickup/collect
 
 ### `notifications`
 
-`id UUID PK`; `recipient_student_id UUID`; `type` (`PARCEL_READY`); `title`; `message`; `parcel_id UUID` conceptual reference only; `created_at`; `read_at nullable`; `source_event_id UUID UNIQUE`. Index `(recipient_student_id, created_at DESC)`. Unique source event makes outbox delivery retries idempotent.
+`id UUID PK`; `recipient_student_id UUID`; `type` (`PARCEL_READY`); `title`; `message`; `parcel_id UUID` conceptual reference only; `created_at`; `read_at nullable`; `source_event_id UUID UNIQUE`. Index `(recipient_student_id, created_at DESC)` and a partial unread index. Unique source event makes outbox delivery retries idempotent. A nullable `read_at` is the read status.
 
 ## Relationships and transaction boundaries
 

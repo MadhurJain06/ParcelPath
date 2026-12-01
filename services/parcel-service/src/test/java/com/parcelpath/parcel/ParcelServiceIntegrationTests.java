@@ -7,6 +7,7 @@ import com.parcelpath.parcel.entity.ParcelStatus;
 import com.parcelpath.parcel.exception.InvalidParcelStateException;
 import com.parcelpath.parcel.security.AuthenticatedActor;
 import com.parcelpath.parcel.service.ParcelService;
+import com.parcelpath.parcel.service.NotificationOutboxDispatcher;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.junit.jupiter.api.BeforeEach;
@@ -100,6 +101,7 @@ class ParcelServiceIntegrationTests {
         registry.add("parcelpath.security.jwt.audience", () -> "parcelpath-test-api");
         registry.add("parcelpath.idempotency.hmac-secret-base64", () -> IDEMPOTENCY_SECRET);
         registry.add("parcelpath.internal.service-token", () -> "parcel-test-internal-service-token-value");
+        registry.add("parcelpath.notification-outbox.poll-interval", () -> "60000");
     }
 
     @Autowired MockMvc mockMvc;
@@ -107,6 +109,7 @@ class ParcelServiceIntegrationTests {
     @Autowired JdbcTemplate jdbcTemplate;
     @Autowired ParcelService parcelService;
     @Autowired MockRestServiceServer pickupMockServer;
+    @Autowired NotificationOutboxDispatcher notificationOutboxDispatcher;
 
     private UUID studentId;
     private UUID receptionistId;
@@ -333,6 +336,22 @@ class ParcelServiceIntegrationTests {
                 .andExpect(status().isConflict());
         assertEquals(2, jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM parcel_status_history WHERE parcel_id = ?", Integer.class, parcelId));
+    }
+
+    @Test
+    void notificationOutboxRetriesFailedDeliveryAfterBackoff() throws Exception {
+        UUID parcelId=UUID.fromString(extractId(register(studentId,receptionistId,"outbox-retry")));
+        mockMvc.perform(patch("/api/v1/parcels/{id}/ready",parcelId)
+                .header("Authorization",bearer(receptionistId,ParcelRole.RECEPTIONIST))
+                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk());
+
+        notificationOutboxDispatcher.dispatch();
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT attempt_count FROM notification_outbox WHERE aggregate_id=?",Integer.class,parcelId));
+        assertEquals(0,jdbcTemplate.queryForObject("SELECT count(*) FROM notification_outbox WHERE aggregate_id=? AND delivered_at IS NOT NULL",Integer.class,parcelId));
+        assertTrue(jdbcTemplate.queryForObject("SELECT next_attempt_at > now() FROM notification_outbox WHERE aggregate_id=?",Boolean.class,parcelId));
+        notificationOutboxDispatcher.dispatch();
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT attempt_count FROM notification_outbox WHERE aggregate_id=?",Integer.class,parcelId));
     }
 
     @Test
