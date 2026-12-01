@@ -10,6 +10,8 @@ import com.parcelpath.parcel.exception.PickupServiceUnavailableException;
 import com.parcelpath.parcel.exception.PickupCooldownException;
 import com.parcelpath.parcel.exception.PickupAttemptsLockedException;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
@@ -24,6 +26,8 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     private final ErrorResponseWriter writer;
 
@@ -86,8 +90,12 @@ public class ApiExceptionHandler {
     }
 
     @ExceptionHandler(Exception.class)
-    ResponseEntity<ApiError> unexpected(Exception exception) {
-        return response(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "The request could not be completed.");
+    ResponseEntity<ApiError> unexpected(Exception exception, HttpServletRequest request) {
+        ApiError error = writer.body(HttpStatus.INTERNAL_SERVER_ERROR.value(), "INTERNAL_ERROR",
+                "The request could not be completed.");
+        LOGGER.error("Unhandled request method={} path={} traceId={}",
+                request.getMethod(), request.getRequestURI(), error.traceId(), exception);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
     }
 
     private ResponseEntity<ApiError> response(HttpStatus status, String code, String message) {
