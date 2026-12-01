@@ -70,4 +70,4 @@ Keys are scoped by operation/route and actor, bound to a canonical request finge
 
 ## User Service implementation status
 
-Implemented requirements include user provisioning APIs, singular role persistence, universityId/password login, HS256 token issue/validation, account activation, role assignment, self/Admin profile authorization, validation, UTC timestamps, and a Flyway-managed PostgreSQL schema. The current suite has 13 passing unit and PostgreSQL-backed integration tests. First-Admin provisioning and revocation of already-issued JWTs after deactivation remain operational/policy questions.
+Implemented requirements include User Service APIs/authentication, the one-time Admin bootstrap, and the core Parcel Service registration, read, ready-transition, audit, outbox-persistence, and idempotency paths. Parcel Service enforces JWT role/ownership, but `studentId` is opaque and is not checked against User Service in this phase; FR-03's existing-student validation remains incomplete pending the identity contract. OTP/collection, outbox delivery, and immediate revocation of existing JWTs remain later work or policy decisions.

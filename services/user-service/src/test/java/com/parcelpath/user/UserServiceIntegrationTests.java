@@ -4,6 +4,7 @@ import com.parcelpath.user.dto.CreateUserRequest;
 import com.parcelpath.user.entity.Role;
 import com.parcelpath.user.entity.User;
 import com.parcelpath.user.repository.UserRepository;
+import com.parcelpath.user.service.AdminBootstrapService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,6 +33,9 @@ import org.testcontainers.utility.DockerImageName;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -69,6 +73,7 @@ class UserServiceIntegrationTests {
         registry.add("parcelpath.security.jwt.secret-base64", () -> TEST_JWT_SECRET);
         registry.add("parcelpath.security.jwt.issuer", () -> "http://parcelpath.test/user-service");
         registry.add("parcelpath.security.jwt.audience", () -> "parcelpath-test-api");
+        registry.add("parcelpath.bootstrap.admin.enabled", () -> false);
     }
 
     @Autowired
@@ -89,13 +94,107 @@ class UserServiceIntegrationTests {
     @Autowired
     JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    AdminBootstrapService adminBootstrapService;
+
     private User admin;
 
     @BeforeEach
     void cleanTestDatabase() {
+        jdbcTemplate.update("UPDATE admin_bootstrap_state SET completed_at = NULL, admin_user_id = NULL WHERE id = 1");
         userRepository.deleteAll();
         admin = userRepository.save(new User(UUID.randomUUID(), "admin001", "admin@example.edu",
                 "Test Admin", passwordEncoder.encode(ADMIN_PASSWORD), Role.ADMIN, true));
+    }
+
+    @Test
+    void existingAdminPermanentlyCompletesBootstrapRegardlessOfConfiguredIdentity() {
+        long usersBefore = userRepository.count();
+
+        adminBootstrapService.bootstrap(true, "different-admin", "different@example.edu",
+                "Different Admin", "different-password");
+
+        assertEquals(usersBefore, userRepository.count());
+        assertEquals(admin.getId(), jdbcTemplate.queryForObject(
+                "SELECT admin_user_id FROM admin_bootstrap_state WHERE id = 1", UUID.class));
+    }
+
+    @Test
+    void disabledBootstrapDoesNotCreateAnAccountOrCompleteStateWithoutExistingAdmin() {
+        userRepository.deleteAll();
+
+        adminBootstrapService.bootstrap(false, "new-admin", "new@example.edu", "New Admin", "new-password");
+
+        assertEquals(0, userRepository.count());
+        assertEquals(null, jdbcTemplate.queryForObject(
+                "SELECT completed_at FROM admin_bootstrap_state WHERE id = 1", java.sql.Timestamp.class));
+    }
+
+    @Test
+    void enabledBootstrapCreatesHashedAdminAndPersistsCompletionTogether() {
+        userRepository.deleteAll();
+        String password = "one-time-admin-password";
+
+        adminBootstrapService.bootstrap(true, "bootstrap-admin", "bootstrap@example.edu",
+                "Bootstrap Admin", password);
+
+        User created = userRepository.findByUniversityId("bootstrap-admin").orElseThrow();
+        assertEquals(Role.ADMIN, created.getRole());
+        assertTrue(passwordEncoder.matches(password, created.getPasswordHash()));
+        assertNotEquals(password, created.getPasswordHash());
+        assertEquals(created.getId(), jdbcTemplate.queryForObject(
+                "SELECT admin_user_id FROM admin_bootstrap_state WHERE id = 1", UUID.class));
+        assertNotNull(jdbcTemplate.queryForObject(
+                "SELECT completed_at FROM admin_bootstrap_state WHERE id = 1", java.sql.Timestamp.class));
+    }
+
+    @Test
+    void completedBootstrapDoesNotResetOrRecreateAdminAfterEnvironmentChanges() {
+        userRepository.deleteAll();
+        adminBootstrapService.bootstrap(true, "bootstrap-admin", "bootstrap@example.edu",
+                "Bootstrap Admin", "original-password");
+        User initialAdmin = userRepository.findByUniversityId("bootstrap-admin").orElseThrow();
+        String initialHash = initialAdmin.getPasswordHash();
+        initialAdmin.changeRole(Role.RECEPTIONIST);
+        userRepository.saveAndFlush(initialAdmin);
+
+        adminBootstrapService.bootstrap(true, "changed-admin", "changed@example.edu",
+                "Changed Admin", "changed-password");
+
+        assertEquals(1, userRepository.count());
+        assertEquals(0, userRepository.findAll().stream().filter(user -> user.getRole() == Role.ADMIN).count());
+        assertEquals(initialHash, userRepository.findById(initialAdmin.getId()).orElseThrow().getPasswordHash());
+        assertEquals(initialAdmin.getId(), jdbcTemplate.queryForObject(
+                "SELECT admin_user_id FROM admin_bootstrap_state WHERE id = 1", UUID.class));
+    }
+
+    @Test
+    void concurrentBootstrapAttemptsCreateOnlyOneAdmin() throws Exception {
+        userRepository.deleteAll();
+        int callers = 8;
+        CountDownLatch ready = new CountDownLatch(callers);
+        CountDownLatch start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(callers)) {
+            var results = java.util.stream.IntStream.range(0, callers)
+                    .mapToObj(index -> executor.submit(() -> {
+                        ready.countDown();
+                        if (!start.await(10, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Concurrent bootstrap test did not start.");
+                        }
+                        adminBootstrapService.bootstrap(true, "concurrent-admin", "concurrent@example.edu",
+                                "Concurrent Admin", "concurrent-password");
+                        return null;
+                    })).toList();
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            for (var result : results) {
+                result.get(30, TimeUnit.SECONDS);
+            }
+        }
+
+        assertEquals(1, userRepository.findAll().stream().filter(user -> user.getRole() == Role.ADMIN).count());
+        assertNotNull(jdbcTemplate.queryForObject(
+                "SELECT completed_at FROM admin_bootstrap_state WHERE id = 1", java.sql.Timestamp.class));
     }
 
     @Test

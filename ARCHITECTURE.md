@@ -50,11 +50,14 @@ Public Gateway routes are `/api/v1/auth/**` and `/api/v1/users/**` to User Servi
 ### Parcel Service
 
 - Owns parcel, status history, collection, registration idempotency, and notification outbox data.
+- Validates User Service HS256 JWTs with the shared issuer, audience, and signing secret. It trusts the JWT subject/role for the actor and stores `studentId` only as an opaque UUID reference; it does not connect to the User database.
 - Registration creates a parcel in `RECEIVED` and an initial history entry. It does not notify the student.
 - Receptionist explicitly invokes the ready action. In one local transaction Parcel Service changes `RECEIVED` to `AWAITING_PICKUP`, appends status history, and records a notification outbox event. Only this transition triggers a `PARCEL_READY` notification.
 - Enforces student ownership on every student parcel read and applies staff role checks.
 - Exposes both public pickup endpoints, and coordinates with Pickup Service internally for OTP issuance and verification.
 - Completes collection by changing `AWAITING_PICKUP` to `COLLECTED` and inserting status history and one collection record in a local transaction.
+
+The current Parcel Service phase implements registration, retrieval, owner/staff lists and history, and the ready transition. OTP operations and collection remain later work; the status model does not expose a direct `COLLECTED` update.
 
 ### Pickup Service
 
@@ -75,9 +78,17 @@ Public Gateway routes are `/api/v1/auth/**` and `/api/v1/users/**` to User Servi
 - **Zipkin:** receives Micrometer Tracing spans. Passwords, JWTs, OTPs, hashes, and sensitive personal data must not enter logs or spans.
 - **PostgreSQL:** one local container with four databases and distinct service credentials. Eureka, Gateway, and Zipkin are separate applications/containers.
 
+## First-Admin bootstrap
+
+The User Service startup runner uses environment-provided credentials only when `BOOTSTRAP_ADMIN_ENABLED=true` (default `false`). It locks the singleton `admin_bootstrap_state` row in `parcelpath_users` with a PostgreSQL pessimistic row lock. In that transaction, an existing Admin marks bootstrap complete; otherwise, if enabled, the service creates one through the normal validated `UserService` path (including BCrypt) and records its UUID and completion time. The account insert and completion marker commit or roll back together. A completed marker is durable and startup never resets or recreates the account when bootstrap environment values later change. Bootstrap credentials are not logged, returned by APIs, or stored as configuration state in the database. Remove the bootstrap password from the runtime environment after successful provisioning.
+
 ## User Service implementation status
 
 User Service implements account persistence and Admin APIs, universityId/password authentication, BCrypt hashing, HS256 JWT issue/validation, stateless authorization, Flyway migrations, and UTC handling. It reads database/JWT settings from environment configuration and validates the schema against Flyway. Eureka registration is deferred to infrastructure work; other business services remain unimplemented.
+
+## Parcel Service implementation status
+
+Parcel Service runs independently on port 8082 with its own `parcelpath_parcels` database credentials and Flyway migrations. It validates shared HS256 tokens, scopes student reads to the JWT subject, stores intake/history/outbox rows transactionally, serializes duplicate idempotency keys in PostgreSQL, and uses JPA optimistic locking for ready transitions. Its notification outbox is persisted but not dispatched. It does not verify that an opaque `studentId` exists in User Service; that cross-service validation contract remains deferred.
 
 ## Communication flows
 
@@ -90,6 +101,8 @@ User Service implements account persistence and Admin APIs, universityId/passwor
 ## Transactions, idempotency, and failure handling
 
 There is no distributed ACID transaction across service databases. The ready transition and outbox intent are atomic in Parcel Service; notification persistence is atomic in Notification Service; OTP generation or redemption is atomic in Pickup Service; and collection status/history/record are atomic in Parcel Service.
+
+Admin bootstrap is a separate local User Service transaction: the locked bootstrap-state row, new Admin row, and completion reference share `parcelpath_users`, so PostgreSQL commits them atomically. This does not create a cross-service transaction.
 
 Idempotency keys are scoped by service, operation/route, and authenticated actor. A key is bound to a keyed HMAC fingerprint of the canonical request, so a database dump cannot be used to brute-force a six-digit OTP from the fingerprint. Same key and same request returns the original status/body; same key with a different request returns `409 Conflict`. Unique constraints and transactional insert-or-read behavior handle concurrent duplicates safely. Intake keys are retained for 24 hours after completion. OTP issuance keys and encrypted response copies are retained until the OTP expires (at most five minutes), while OTP audit rows follow the project's audit retention. Pickup verification operation records are retained with OTP audit data so a post-failure retry can resolve the original result.
 

@@ -25,13 +25,14 @@ Deliver and approve the seven source-of-truth documents. **Complete.**
 
 - Implement one-role user persistence, universityId/password authentication, adaptive password hashing, HS256 issue/validation, and Admin account/role APIs.
 - Add tests for login, claims, expiry, role checks, and secret/configuration failures.
-- User Service APIs/authentication/persistence and unit/PostgreSQL integration tests are implemented (13 tests passing). First-Admin bootstrap remains unresolved.
+- User Service APIs/authentication/persistence, one-time Admin bootstrap, and unit/PostgreSQL integration tests are implemented. Bootstrap uses Flyway V2, a PostgreSQL-locked singleton state row, normal account validation and BCrypt, and an atomic account-plus-marker transaction. It is environment-configured and disabled by default.
 - Eureka registration is deferred to infrastructure work.
 
 ## Phase 4 — Parcel Service core and ready/outbox flow
 
 - Implement registration as `RECEIVED`, explicit `/ready` transition, status history, outbox event, student ownership filters, staff search, and optimistic locking.
 - Implement Notification Service API contract/idempotent persistence and Parcel outbox dispatcher; they can be developed in parallel after contracts are fixed.
+- Core Parcel Service endpoints, schema, JWT authorization, status history, outbox persistence, registration idempotency, and PostgreSQL concurrency tests are implemented. Outbox delivery, OTP/collection, and identity lookup remain unimplemented.
 - Dependency: Phase 3 identity and roles.
 
 ## Phase 5 — Pickup Service and public Parcel orchestration

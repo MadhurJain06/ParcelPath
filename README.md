@@ -1,6 +1,6 @@
 # ParcelPath
 
-ParcelPath is a university campus parcel management system for registering deliveries, notifying students, issuing pickup OTPs, and recording counter collection. Phase 0 is approved. The User Service has been implemented with database migrations, authentication, account administration APIs, and automated tests. Other business microservices and Eureka/Gateway/Zipkin applications have not been implemented.
+ParcelPath is a university campus parcel management system for registering deliveries, notifying students, issuing pickup OTPs, and recording counter collection. Phase 0 is approved. User Service and the core Parcel Service are implemented with database migrations and automated tests. Pickup/Notification Services and Eureka/Gateway/Zipkin remain unimplemented.
 
 ## Objectives
 
@@ -38,7 +38,7 @@ No performance result or latency guarantee is claimed before measurement. See [A
 
 ## Phase status
 
-Phase 0 is approved. User Service core is implemented and verified; its initial Admin bootstrap path is unresolved. Eureka, Gateway, Zipkin, and Parcel/Pickup/Notification Services remain for their later implementation phases.
+Phase 0 is approved. User Service core and its one-time Admin bootstrap, plus the core Parcel Service, are implemented and verified. Pickup/Notification Services and Eureka/Gateway/Zipkin remain for later implementation phases.
 
 ## User Service local setup
 
@@ -54,6 +54,26 @@ Set-Location services/user-service
 & 'C:\Program Files\Apache\Maven\apache-maven-3.9.16\bin\mvn.cmd' spring-boot:run
 ```
 
-If Maven is on PATH, `mvn spring-boot:run` can replace the absolute Maven path. Flyway applies migrations and Hibernate validates the schema. Application, JVM, Hibernate, and database connection time zones use UTC. No bootstrap-admin mechanism is defined yet; see [DECISIONS.md](DECISIONS.md) before using Admin-only APIs on a fresh database.
+If Maven is on PATH, `mvn spring-boot:run` can replace the absolute Maven path. Flyway applies migrations and Hibernate validates the schema. Application, JVM, Hibernate, and database connection time zones use UTC.
 
-Environment variables are listed in `.env.example`: `POSTGRES_*` configures the local container; `USER_DB_URL`, `USER_DB_USERNAME`, and `USER_DB_PASSWORD` configure the User Service connection; `JWT_SECRET_BASE64`, `JWT_ISSUER`, `JWT_AUDIENCE`, and `JWT_TTL` configure tokens; `PASSWORD_BCRYPT_STRENGTH` configures password hashing. The four service DB passwords are passed to the PostgreSQL initialization script on first initialization. User Service does not read the other three services' DB credentials.
+### One-time first-Admin setup
+
+After verifying the first login, stop User Service, remove or blank the bootstrap values, keep `BOOTSTRAP_ADMIN_ENABLED=false`, and restart. This clears the credentials held by the running startup component as well as the local configuration source.
+
+Bootstrap is disabled by default. For the first startup against a User Service database with no Admin, provide `BOOTSTRAP_ADMIN_ENABLED=true` and unique values for `BOOTSTRAP_ADMIN_UNIVERSITY_ID`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_DISPLAY_NAME`, and `BOOTSTRAP_ADMIN_PASSWORD` through a secret manager or the ignored local `.env` file. The bootstrap password must satisfy existing user validation and BCrypt's 72 UTF-8-byte maximum. Start User Service once; its startup transaction creates the account and records completion. Verify the Admin can sign in, then immediately remove the password and other bootstrap values and set `BOOTSTRAP_ADMIN_ENABLED=false`. An existing Admin permanently satisfies bootstrap, regardless of configured university ID. Once the database marker is complete, changed bootstrap environment values will not reset or recreate an Admin. Never paste bootstrap values into logs, terminal transcripts, or source control.
+
+For local `.env` setup, edit the five `BOOTSTRAP_ADMIN_*` entries before starting User Service. When provisioning has succeeded, blank/remove those values and keep `BOOTSTRAP_ADMIN_ENABLED=false`. Do not delete or reset `admin_bootstrap_state` to repeat bootstrap; use the authenticated Admin account APIs for account management.
+
+Environment variables are listed in `.env.example`: `POSTGRES_*` configures the local container; `USER_DB_URL`, `USER_DB_USERNAME`, and `USER_DB_PASSWORD` configure the User Service connection; `JWT_SECRET_BASE64`, `JWT_ISSUER`, `JWT_AUDIENCE`, and `JWT_TTL` configure tokens; `PASSWORD_BCRYPT_STRENGTH` configures password hashing; and `BOOTSTRAP_ADMIN_ENABLED` plus `BOOTSTRAP_ADMIN_*` configure optional first-Admin provisioning. The four service DB passwords are passed to the PostgreSQL initialization script on first initialization. User Service does not read the other three services' DB credentials.
+
+## Parcel Service local setup
+
+The PostgreSQL initialization script creates `parcelpath_parcels` owned by `parcel_service`. Ensure `.env` contains the correct `PARCEL_DB_URL`, `PARCEL_DB_USERNAME`, and `PARCEL_DB_PASSWORD` values, plus the same `JWT_SECRET_BASE64`, `JWT_ISSUER`, and `JWT_AUDIENCE` as User Service. Generate `PARCEL_IDEMPOTENCY_HMAC_SECRET_BASE64` separately with `openssl rand -base64 32`; never reuse the JWT secret. From the repository root:
+
+```powershell
+docker compose up -d postgres
+Set-Location services/parcel-service
+& 'C:\Program Files\Apache\Maven\apache-maven-3.9.16\bin\mvn.cmd' spring-boot:run
+```
+
+Parcel Service listens on port 8082. Flyway applies its migration and Hibernate validates it. `PARCEL_DB_URL` defaults to `jdbc:postgresql://localhost:5432/parcelpath_parcels`; `PARCEL_DB_USERNAME` defaults to `parcel_service`. Registration idempotency is scoped by actor and operation; its request fingerprint and original response are kept for 24 hours. User IDs are stored as opaque UUID references until a cross-service identity lookup contract is approved.

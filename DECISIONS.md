@@ -21,6 +21,10 @@ The following architectural and product decisions were explicitly approved in th
 | D-13 | Idempotency keys are scoped by operation/route and actor, bound to canonical request fingerprint; same key/same request returns original result, different request conflicts; concurrent duplicates resolve to one result. | Intake keys retained 24 hours; OTP issuance response cache only through OTP expiry; verification records retained with OTP audit. |
 | D-14 | Docker Compose/local deployment; no Kafka, Redis, Kubernetes, or unnecessary infrastructure. | Add infrastructure only if measured need and approved scope justify it. |
 | D-15 | Two load demonstrations: 100 concurrent mixed read requests; and simultaneous pickup attempts against one parcel asserting one successful collection, one collection row, one collected-history entry. | Measure and report throughput, latency percentiles, and errors for normal load. No invented results or latency guarantee. |
+| D-16 | First Admin is provisioned by an opt-in, one-time User Service startup bootstrap using environment credentials; any pre-existing Admin satisfies bootstrap. | A singleton row in `parcelpath_users` is locked and completed in the same transaction as normal Admin creation. Bootstrap is disabled by default, is not a public API, and never resets/recreates an Admin after completion. |
+| D-17 | Parcel Service stores student identifiers as opaque UUID references in this phase; actor identity always comes from the validated JWT. | No User Service REST lookup or cross-database FK is used. Valid student UUID provisioning remains an upstream responsibility until the service-to-service identity contract is selected. |
+| D-18 | Parcel registration uses a dedicated environment-provided HMAC-SHA256 key for idempotency fingerprints and database-sequence tracking codes. | The idempotency key is not reused from JWT signing material. Tracking codes use `PP-{UTC year}-{six-digit sequence}`; concurrent duplicate requests serialize on the scoped database unique key and locked response row. |
+| D-19 | Parcel API accepts optional staff filters (`studentId`, `status`, exact `trackingCode`), offers `/parcels/my` as a student list alias, and caps page size at 100. | Optional intake text limits are 200/200/1,000 characters for carrier/reference/description; ready reason is limited to 1,000. These are implementation-level API bounds. |
 
 ## Security and retry details
 
@@ -37,7 +41,7 @@ No distributed ACID transaction spans databases. Parcel ready transition and out
 ## Remaining implementation details (not Phase 0 blockers)
 
 - Spring Boot 4.1.3 and Spring Cloud 2025.1.5 are pinned and official compatibility guidance confirms the pair. Review future service dependency selections against the same BOM.
-- Flyway is selected for User Service; migration policy for other services should follow the same approach unless their database needs justify a change. Select a load-test tool, local secret injection method, and service-to-service credential mechanism in their implementation phases.
+- Flyway is selected for User Service; Parcel Service follows the same migration approach. Select a load-test tool, local secret injection method, and service-to-service credential mechanism in their implementation phases.
 - Set data/audit retention with university privacy policy; verification record retention follows that policy.
 - Confirm whether email is mandatory user profile data and how student/staff UUIDs are provisioned/validated. `universityId` is the login identifier; cross-service identity validation contract must be chosen before coding.
 - Define the operational JWT and OTP secret rotation procedure, beyond the rule that secrets are external and never committed.
@@ -49,12 +53,12 @@ No distributed ACID transaction spans databases. Parcel ready transition and out
 - **Password hashing:** BCrypt work factor defaults to 12 and is configurable within a bounded range. BCrypt accepts at most 72 UTF-8 bytes; longer values are rejected rather than truncated. No additional minimum password-length rule was introduced.
 - **Token validation:** HS256 secret must decode from Base64 to at least 32 bytes. Validators check issuer, audience, expiry, signature, and role claim. Default token life is one hour.
 - **Configuration:** `.env.example` is safe to commit; `.env` and variants are ignored. Compose initialization reads role passwords from container environment. Existing PostgreSQL data directories are not recreated; initialization runs only on a fresh volume.
+- **First Admin bootstrap:** opt-in via `BOOTSTRAP_ADMIN_ENABLED` (default false) and the `BOOTSTRAP_ADMIN_*` environment variables. Flyway V2 seeds a durable singleton marker. PostgreSQL row locking serializes startup instances; Admin creation uses existing validation and BCrypt, and creation plus marker completion commit atomically. Any pre-existing Admin completes the marker. Once complete, startup ignores later bootstrap credential changes. Remove bootstrap credentials after first successful startup. No credentials are logged or exposed through an API.
 - **Test database:** PostgreSQL integration tests use a disposable Testcontainers database and do not connect to or migrate the existing local databases.
 - **Deferred:** Eureka registration, other microservices, tracing, and OpenAPI generation.
 
 ## Remaining behavior questions
 
-- **First Admin:** Admin-only APIs require an Admin JWT, but the approved design does not specify provisioning the first Admin. No public bootstrap or default Admin account has been added. Choose an operational method before using a fresh deployment.
 - **Deactivation and existing JWTs:** Deactivation blocks future login, but previously issued stateless JWTs remain valid until their one-hour expiry. Immediate revocation would require a policy/mechanism not specified in the approved design.
 - **Existing local DB credentials:** Initialization scripts run only on a fresh data directory. For existing databases, `.env` values must match current DB role passwords or the roles must be explicitly rotated without deleting data.
 - **Login throttling:** The API contract calls login rate limited, but no threshold is approved and no limiter is currently active in User Service. Apply it at Gateway after selecting a limit.

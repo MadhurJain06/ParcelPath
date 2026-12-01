@@ -20,8 +20,9 @@ For idempotent operations, `Idempotency-Key` is scoped by operation and actor an
 | `POST /api/v1/parcels` | Parcel | Receptionist, Admin | Register parcel in `RECEIVED`; no notification yet |
 | `PATCH /api/v1/parcels/{parcelId}/ready` | Parcel | Receptionist, Admin | Transition `RECEIVED` to `AWAITING_PICKUP`; enqueue notification |
 | `GET /api/v1/parcels` | Parcel | Student (own only); staff search | Paginated parcel list |
+| `GET /api/v1/parcels/my` | Parcel | Student | Paginated alias for the authenticated student's own parcel list |
 | `GET /api/v1/parcels/{parcelId}` | Parcel | Student (owner); Receptionist/Admin | Parcel details |
-| `GET /api/v1/parcels/{parcelId}/history` | Parcel | Student (owner); Receptionist/Admin | Status history |
+| `GET /api/v1/parcels/{parcelId}/history` | Parcel | Student (owner); Receptionist/Admin | Paginated status history |
 | `POST /api/v1/parcels/{parcelId}/pickup-otp` | Parcel (coordinates Pickup) | Student (owner) | Issue six-digit OTP; plaintext returned only to student |
 | `POST /api/v1/parcels/{parcelId}/pickup-verifications` | Parcel (coordinates Pickup) | Receptionist, Admin | Verify OTP and complete collection |
 | `GET /api/v1/notifications` | Notification | Student (own only) | List own in-app notifications |
@@ -47,11 +48,13 @@ Internal service operations, including OTP create/verify, use service discovery 
 
 ### Register parcel (initial status only)
 
-`POST /api/v1/parcels`, Receptionist/Admin JWT, `Idempotency-Key: intake-2026-00042`.
+`POST /api/v1/parcels`, Receptionist/Admin JWT, required `Idempotency-Key` (1–128 characters).
 
 ```json
 {"studentId":"be9d2e6e-815e-4a01-82b9-68289ed746dd","carrier":"Campus Post","carrierReference":"CP-88310","description":"Small parcel"}
 ```
+
+`studentId` is a required UUID. `carrier` and `carrierReference` are optional strings up to 200 characters; `description` is optional up to 1,000 characters. Parcel Service stores `studentId` as an opaque UUID reference without a User Service lookup or cross-database foreign key in this phase. Optional text is trimmed; blank values are stored as null.
 
 `201 Created`
 
@@ -61,7 +64,7 @@ Internal service operations, including OTP create/verify, use service discovery 
 
 ### Mark ready
 
-`PATCH /api/v1/parcels/0a86e129-a2fa-4f1f-9eb4-af124317c3ef/ready`, Receptionist/Admin JWT. The request can be empty; it may include an optional reason.
+`PATCH /api/v1/parcels/0a86e129-a2fa-4f1f-9eb4-af124317c3ef/ready`, Receptionist/Admin JWT. The request can be empty; it may include an optional reason up to 1,000 characters. An optional `Idempotency-Key` replays the original response for a same-key/same-request retry.
 
 `200 OK`
 
@@ -73,11 +76,13 @@ This transaction appends status history and creates the outbox event. A repeated
 
 ### Student list
 
-`GET /api/v1/parcels?page=0&size=20` with Student JWT. No student ID query parameter is accepted for student access.
+`GET /api/v1/parcels?page=0&size=20` with Student JWT. `GET /api/v1/parcels/my` is an alias. Page defaults are 0 and 20; size is limited to 1–100. Staff may filter with `studentId`, `status`, or exact `trackingCode`. Student results always use JWT `sub`; specifying `studentId` as a student is rejected.
 
 ```json
 {"items":[{"id":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef","trackingCode":"PP-2026-000042","status":"AWAITING_PICKUP","receivedAt":"2026-12-01T10:30:00Z"}],"page":0,"size":20,"totalItems":1}
 ```
+
+Status history accepts the same `page` and `size` parameters (defaults 0 and 20, maximum size 100) and returns `{ "items": [...], "page": 0, "size": 20, "totalItems": 2 }` in change-time order.
 
 ### Request OTP
 
@@ -126,3 +131,5 @@ Use `400` for malformed input, `401` for invalid/expired authentication, `403` f
 Implemented routes: login, Admin user creation, self/Admin profile lookup, Admin activation/deactivation, and Admin singular-role assignment. Responses contain safe account fields and never include password hashes. Remaining endpoints in the public endpoint table belong to later service phases and are not implemented yet.
 
 The endpoint table marks login as rate limited, but no login rate limiter is active in User Service. Apply the limit at Gateway when that service is implemented, after an approved threshold is selected.
+
+Parcel Service core routes are implemented through ready and history. The student list alias `/api/v1/parcels/my`, exact staff search filters (`studentId`, `status`, `trackingCode`), page size maximum 100, and field limits are implementation additions recorded in DECISIONS.md. `studentId` is accepted as an opaque UUID in this phase; User Service does not validate the referenced student.
