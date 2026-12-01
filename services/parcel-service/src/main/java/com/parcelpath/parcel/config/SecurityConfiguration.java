@@ -84,6 +84,8 @@ public class SecurityConfiguration {
                         .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/parcels").hasAnyRole("ADMIN", "RECEPTIONIST")
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/parcels/*/ready").hasAnyRole("ADMIN", "RECEPTIONIST")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/parcels/*/pickup-otp").hasRole("STUDENT")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/parcels/*/pickup-verifications").hasAnyRole("ADMIN", "RECEPTIONIST")
                         .requestMatchers(HttpMethod.GET, "/api/v1/parcels/my").hasRole("STUDENT")
                         .requestMatchers(HttpMethod.GET, "/api/v1/parcels/**").hasAnyRole("ADMIN", "RECEPTIONIST", "STUDENT")
                         .anyRequest().authenticated())

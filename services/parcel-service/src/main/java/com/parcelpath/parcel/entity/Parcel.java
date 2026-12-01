@@ -98,6 +98,13 @@ public class Parcel {
         readyAt = at;
     }
 
+    public void markCollected(Instant at) {
+        if (status != ParcelStatus.AWAITING_PICKUP) {
+            throw new InvalidParcelStateException("Only an AWAITING_PICKUP parcel can be collected.");
+        }
+        status = ParcelStatus.COLLECTED;
+    }
+
     public UUID getId() { return id; }
     public String getTrackingCode() { return trackingCode; }
     public UUID getStudentId() { return studentId; }

@@ -25,6 +25,10 @@ The following architectural and product decisions were explicitly approved in th
 | D-17 | Parcel Service stores student identifiers as opaque UUID references in this phase; actor identity always comes from the validated JWT. | No User Service REST lookup or cross-database FK is used. Valid student UUID provisioning remains an upstream responsibility until the service-to-service identity contract is selected. |
 | D-18 | Parcel registration uses a dedicated environment-provided HMAC-SHA256 key for idempotency fingerprints and database-sequence tracking codes. | The idempotency key is not reused from JWT signing material. Tracking codes use `PP-{UTC year}-{six-digit sequence}`; concurrent duplicate requests serialize on the scoped database unique key and locked response row. |
 | D-19 | Parcel API accepts optional staff filters (`studentId`, `status`, exact `trackingCode`), offers `/parcels/my` as a student list alias, and caps page size at 100. | Optional intake text limits are 200/200/1,000 characters for carrier/reference/description; ready reason is limited to 1,000. These are implementation-level API bounds. |
+| D-20 | Until service identity is implemented with Eureka/Gateway, Parcel-to-Pickup REST uses a shared random environment token in `X-ParcelPath-Service-Token`; comparison is constant-time and the token is separate from JWT, OTP HMAC, idempotency HMAC, and encryption keys. | Minimal for the local university project and keeps internal operations private. Do not expose the Pickup port through Gateway. Require TLS or replace with mTLS/service identity before deployment outside trusted local development. |
+| D-21 | Pickup issue operations use PostgreSQL transaction advisory locks by parcel/key; OTP verification uses a PostgreSQL row-level lock, plus unique constraints on one active OTP and operation keys. | Serializes simultaneous requests without Redis or a broker. Parcel still owns collection, `@Version`, collection row, and status history. |
+| D-22 | Pickup and Parcel continue their approved responsibilities even when the task is labelled Phase 3: the approved implementation plan names Pickup Service as Phase 5 after Parcel core (Phase 4). | Keep the existing source-of-truth plan numbering; no phase renumbering was requested. |
+| D-23 | Parcel-to-Pickup HTTP calls use a 2-second connect timeout and 5-second read timeout; recovery uses the existing stable idempotency keys rather than unbounded automatic retries. | Bounds request/resource occupancy and preserves the documented retry behavior without a circuit breaker dependency. |
 
 ## Security and retry details
 
@@ -41,7 +45,7 @@ No distributed ACID transaction spans databases. Parcel ready transition and out
 ## Remaining implementation details (not Phase 0 blockers)
 
 - Spring Boot 4.1.3 and Spring Cloud 2025.1.5 are pinned and official compatibility guidance confirms the pair. Review future service dependency selections against the same BOM.
-- Flyway is selected for User Service; Parcel Service follows the same migration approach. Select a load-test tool, local secret injection method, and service-to-service credential mechanism in their implementation phases.
+- Flyway is selected for User Service; Parcel and Pickup follow the same migration approach. Select a load-test tool, local secret injection method, and production service-to-service identity mechanism in later phases.
 - Set data/audit retention with university privacy policy; verification record retention follows that policy.
 - Confirm whether email is mandatory user profile data and how student/staff UUIDs are provisioned/validated. `universityId` is the login identifier; cross-service identity validation contract must be chosen before coding.
 - Define the operational JWT and OTP secret rotation procedure, beyond the rule that secrets are external and never committed.

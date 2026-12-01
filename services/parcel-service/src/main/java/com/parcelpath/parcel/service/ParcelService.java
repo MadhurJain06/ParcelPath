@@ -13,6 +13,10 @@ import com.parcelpath.parcel.entity.Parcel;
 import com.parcelpath.parcel.entity.ParcelRole;
 import com.parcelpath.parcel.entity.ParcelStatus;
 import com.parcelpath.parcel.entity.ParcelStatusHistory;
+import com.parcelpath.parcel.entity.ParcelCollection;
+import com.parcelpath.parcel.dto.PickupOtpResponse;
+import com.parcelpath.parcel.dto.PickupVerificationRequest;
+import com.parcelpath.parcel.dto.PickupVerificationResponse;
 import com.parcelpath.parcel.exception.InvalidParcelStateException;
 import com.parcelpath.parcel.exception.InvalidRequestException;
 import com.parcelpath.parcel.exception.ParcelNotFoundException;
@@ -24,6 +28,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.client.RestClient;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
@@ -46,17 +52,24 @@ public class ParcelService {
     private final RequestIdempotencyService idempotencyService;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
+    private final com.parcelpath.parcel.repository.ParcelCollectionRepository collectionRepository;
+    private final RestClient pickupClient;
+    private final String internalServiceToken;
 
     public ParcelService(ParcelRepository parcelRepository,
                          ParcelStatusHistoryRepository historyRepository,
                          RequestIdempotencyService idempotencyService,
                          JdbcTemplate jdbcTemplate,
-                         ObjectMapper objectMapper) {
+                         ObjectMapper objectMapper,
+                         com.parcelpath.parcel.repository.ParcelCollectionRepository collectionRepository,
+                         RestClient pickupRestClient,
+                         @Value("${parcelpath.internal.service-token}") String internalServiceToken) {
         this.parcelRepository = parcelRepository;
         this.historyRepository = historyRepository;
         this.idempotencyService = idempotencyService;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        this.collectionRepository=collectionRepository; this.pickupClient=pickupRestClient; this.internalServiceToken=internalServiceToken;
     }
 
     @Transactional
@@ -116,6 +129,66 @@ public class ParcelService {
                 new ReadyFingerprint(parcelId, canonical.reason()), ReadyResponse.class, 200,
                 () -> doMarkReady(parcelId, canonical, actor));
     }
+
+    @Transactional
+    public PickupOtpResponse requestPickupOtp(UUID parcelId,String key,AuthenticatedActor actor){
+        if(actor.role()!=ParcelRole.STUDENT) throw new org.springframework.security.access.AccessDeniedException("Only the parcel owner can request a pickup code.");
+        Parcel parcel=findParcel(parcelId);
+        if(!parcel.getStudentId().equals(actor.id())) throw new ParcelNotFoundException();
+        if(parcel.getStatus()!=ParcelStatus.AWAITING_PICKUP) throw new InvalidParcelStateException("Parcel is not awaiting pickup.");
+        try {
+            return pickupClient.post().uri("/internal/v1/otp/issue")
+                    .header("X-ParcelPath-Service-Token",internalServiceToken).header("Idempotency-Key",key)
+                    .body(new PickupIssueRequest(parcelId,actor.id())).retrieve().body(PickupOtpResponse.class);
+        } catch (org.springframework.web.client.RestClientResponseException exception) {
+            if(exception.getStatusCode().value()==429) throw new com.parcelpath.parcel.exception.PickupCooldownException();
+            if(exception.getStatusCode().value()==409) throw new com.parcelpath.parcel.exception.IdempotencyConflictException();
+            throw new com.parcelpath.parcel.exception.PickupServiceUnavailableException();
+        } catch (org.springframework.web.client.ResourceAccessException exception) {
+            throw new com.parcelpath.parcel.exception.PickupServiceUnavailableException();
+        } catch (org.springframework.web.client.RestClientException exception) {
+            throw new com.parcelpath.parcel.exception.PickupServiceUnavailableException();
+        }
+    }
+
+    @Transactional
+    public PickupVerificationResponse verifyPickup(UUID parcelId,PickupVerificationRequest request,String key,AuthenticatedActor actor){
+        if(actor.role()!=ParcelRole.ADMIN && actor.role()!=ParcelRole.RECEPTIONIST) throw new org.springframework.security.access.AccessDeniedException("Staff role is required to verify pickup.");
+        return idempotencyService.execute("parcel.pickup.verify.v1",actor.id(),key,
+                new PickupVerificationFingerprint(parcelId,request.otp()),PickupVerificationResponse.class,200,
+                () -> doVerifyPickup(parcelId,request.otp(),key,actor)).body();
+    }
+
+    private PickupVerificationResponse doVerifyPickup(UUID parcelId,String code,String key,AuthenticatedActor actor){
+        Parcel parcel=findParcel(parcelId);
+        if(parcel.getStatus()!=ParcelStatus.AWAITING_PICKUP) throw new InvalidParcelStateException("Parcel is not awaiting pickup.");
+        PickupInternalVerification verified;
+        try {
+            verified=pickupClient.post().uri("/internal/v1/otp/verify")
+                    .header("X-ParcelPath-Service-Token",internalServiceToken)
+                    .body(new PickupVerifyRequest(parcelId,actor.id(),code,key)).retrieve().body(PickupInternalVerification.class);
+        } catch (org.springframework.web.client.RestClientResponseException exception) {
+            if(exception.getStatusCode().value()==409) throw new com.parcelpath.parcel.exception.IdempotencyConflictException();
+            throw new com.parcelpath.parcel.exception.PickupServiceUnavailableException();
+        } catch (org.springframework.web.client.RestClientException exception) {
+            throw new com.parcelpath.parcel.exception.PickupServiceUnavailableException();
+        }
+        if(verified==null || !verified.verified()) {
+            String resultCode=verified==null?"OTP_INVALID":verified.resultCode();
+            if("OTP_LOCKED".equals(resultCode)) throw new com.parcelpath.parcel.exception.PickupAttemptsLockedException();
+            throw new com.parcelpath.parcel.exception.PickupVerificationException(resultCode);
+        }
+        Instant now=Instant.now(); parcel.markCollected(now); parcelRepository.saveAndFlush(parcel);
+        historyRepository.save(new ParcelStatusHistory(UUID.randomUUID(),parcel,ParcelStatus.AWAITING_PICKUP,
+                ParcelStatus.COLLECTED,actor.id(),now,HistorySource.PICKUP,null));
+        collectionRepository.saveAndFlush(new ParcelCollection(UUID.randomUUID(),parcel,parcel.getStudentId(),actor.id(),now,verified.operationId()));
+        return new PickupVerificationResponse(parcelId,ParcelStatus.COLLECTED,now,actor.id(),parcel.getVersion());
+    }
+
+    private record PickupIssueRequest(UUID parcelId,UUID studentId){}
+    private record PickupVerifyRequest(UUID parcelId,UUID requestedBy,String otp,String idempotencyKey){}
+    private record PickupInternalVerification(boolean verified,String resultCode,UUID operationId){}
+    private record PickupVerificationFingerprint(UUID parcelId,String otp){}
 
     private ParcelResponse createParcel(ParcelRegistrationRequest request, AuthenticatedActor actor) {
         long number = jdbcTemplate.queryForObject("SELECT nextval('parcel_tracking_number_seq')", Long.class);

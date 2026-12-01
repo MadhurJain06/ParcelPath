@@ -57,14 +57,15 @@ Public Gateway routes are `/api/v1/auth/**` and `/api/v1/users/**` to User Servi
 - Exposes both public pickup endpoints, and coordinates with Pickup Service internally for OTP issuance and verification.
 - Completes collection by changing `AWAITING_PICKUP` to `COLLECTED` and inserting status history and one collection record in a local transaction.
 
-The current Parcel Service phase implements registration, retrieval, owner/staff lists and history, and the ready transition. OTP operations and collection remain later work; the status model does not expose a direct `COLLECTED` update.
+Parcel Service implements registration, retrieval, owner/staff lists and history, the ready transition, and the public OTP/verification endpoints. It calls Pickup Service internally for OTP issue and atomic verification; only after successful verification does it write `COLLECTED`, history, and one collection record locally. The status model has no direct public `COLLECTED` update.
 
 ### Pickup Service
 
 - Owns OTP lifecycle and verification operation audit. It is not exposed through public Gateway routes.
-- Generates cryptographically random six-digit values. It stores an HMAC-SHA256 digest using a server-side secret, never plaintext; for safe same-key retry of a timed-out issuance response, it may retain a short-lived authenticated-encrypted response copy, keyed separately and deleted at expiry/replacement. Neither OTP plaintext nor digest is returned to reception staff or logged.
+- Generates cryptographically random six-digit values. It stores an HMAC-SHA256 digest using a server-side secret, never plaintext; for safe same-key retry of a timed-out issuance response, it retains a short-lived AES-GCM encrypted response copy under a separate key, deleted at expiry/replacement. Neither OTP plaintext nor digest is returned to reception staff or logged. Plaintext is returned internally to Parcel Service and in the student-facing response only.
 - Enforces five-minute expiry, at most five failed attempts, and a 30-second resend cooldown. Issuing a replacement invalidates the prior active OTP.
-- Atomically verifies and redeems an OTP once. It stores the operation key, a request fingerprint, and the result so same-key retry is safe and a different request cannot replay it.
+- Atomically verifies and redeems an OTP once. PostgreSQL advisory locks serialize issue operations by parcel/key; row locks serialize code verification; a unique operation key and keyed request fingerprint make retries safe without persisting submitted codes.
+- Exposes internal `/internal/v1/otp/issue` and `/internal/v1/otp/verify` routes only. Calls use the shared environment-provided `X-ParcelPath-Service-Token`; there is no public Pickup API or Gateway route.
 
 ### Notification Service
 
@@ -84,18 +85,20 @@ The User Service startup runner uses environment-provided credentials only when 
 
 ## User Service implementation status
 
-User Service implements account persistence and Admin APIs, universityId/password authentication, BCrypt hashing, HS256 JWT issue/validation, stateless authorization, Flyway migrations, and UTC handling. It reads database/JWT settings from environment configuration and validates the schema against Flyway. Eureka registration is deferred to infrastructure work; other business services remain unimplemented.
+User Service implements account persistence and Admin APIs, universityId/password authentication, BCrypt hashing, HS256 JWT issue/validation, stateless authorization, Flyway migrations, and UTC handling. It reads database/JWT settings from environment configuration and validates the schema against Flyway. Eureka registration is deferred to infrastructure work.
 
 ## Parcel Service implementation status
 
-Parcel Service runs independently on port 8082 with its own `parcelpath_parcels` database credentials and Flyway migrations. It validates shared HS256 tokens, scopes student reads to the JWT subject, stores intake/history/outbox rows transactionally, serializes duplicate idempotency keys in PostgreSQL, and uses JPA optimistic locking for ready transitions. Its notification outbox is persisted but not dispatched. It does not verify that an opaque `studentId` exists in User Service; that cross-service validation contract remains deferred.
+Parcel Service runs independently on port 8082 with its own `parcelpath_parcels` database credentials and Flyway migrations V1–V2. It validates shared HS256 tokens, scopes student reads and OTP requests to the JWT subject, stores intake/history/outbox/collection rows transactionally, serializes duplicate idempotency keys in PostgreSQL, and uses JPA optimistic locking for ready/collection transitions. Its notification outbox is persisted but not dispatched. It does not verify that an opaque `studentId` exists in User Service; that cross-service validation contract remains deferred.
+
+Pickup Service runs independently on port 8083 with its own `parcelpath_pickups` credentials and Flyway V1. It stores HMAC digests and short-lived AES-GCM encrypted issuance responses, verifies using a five-attempt lockout, five-minute expiry, and 30-second cooldown, and uses PostgreSQL locks for atomic issue/redemption. Parcel-to-Pickup REST uses a shared random service token while Eureka and service identity infrastructure are deferred. Both services read the same private token from environment configuration.
 
 ## Communication flows
 
 1. **Authentication:** client posts `{universityId,password}` through Gateway to User Service. User Service verifies a password hash and returns an HS256 JWT. Validators check signature, issuer, audience, role, and expiry.
 2. **Intake:** receptionist submits parcel details and a student UUID to Parcel Service. Parcel Service validates identity under the agreed trusted-ID policy, creates `RECEIVED` and initial status history. No ready notification is sent yet.
 3. **Ready and notification:** receptionist calls the ready endpoint. Parcel Service commits the transition to `AWAITING_PICKUP`, history entry, and outbox event together. A lightweight scheduled dispatcher sends the event to Notification Service via REST. Notification Service deduplicates by event ID; temporary failures are retried with bounded backoff.
-4. **OTP issuance:** student requests an OTP through Parcel Service. Parcel Service verifies parcel ownership and `AWAITING_PICKUP`, then calls Pickup Service. The code is returned only to the student. A repeated same-key request returns the same issuance result during the OTP validity window; a fresh key during the cooldown returns `429` and `Retry-After`.
+4. **OTP issuance:** student requests an OTP through Parcel Service. Parcel Service verifies parcel ownership and `AWAITING_PICKUP`, then calls Pickup Service over a 2-second-connect/5-second-read bounded REST client. Pickup returns the code internally to Parcel Service, which includes it only in the Student response. A repeated same-key request returns the same issuance result while that OTP is active; a fresh key during the cooldown returns `429` and `Retry-After`.
 5. **Counter collection:** receptionist submits OTP and `Idempotency-Key` to Parcel Service. Parcel Service checks state, requests atomic verification from Pickup Service using the same operation ID, then commits `COLLECTED`, history, and collection record in a local transaction.
 
 ## Transactions, idempotency, and failure handling

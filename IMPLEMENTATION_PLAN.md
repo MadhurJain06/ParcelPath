@@ -32,14 +32,14 @@ Deliver and approve the seven source-of-truth documents. **Complete.**
 
 - Implement registration as `RECEIVED`, explicit `/ready` transition, status history, outbox event, student ownership filters, staff search, and optimistic locking.
 - Implement Notification Service API contract/idempotent persistence and Parcel outbox dispatcher; they can be developed in parallel after contracts are fixed.
-- Core Parcel Service endpoints, schema, JWT authorization, status history, outbox persistence, registration idempotency, and PostgreSQL concurrency tests are implemented. Outbox delivery, OTP/collection, and identity lookup remain unimplemented.
+- Core Parcel Service endpoints, schema, JWT authorization, status history, outbox persistence, registration idempotency, and PostgreSQL concurrency tests are implemented. Pickup/collection is now implemented in Phase 5; outbox delivery and identity lookup remain unimplemented.
 - Dependency: Phase 3 identity and roles.
 
 ## Phase 5 — Pickup Service and public Parcel orchestration
 
-- Implement six-digit generation, HMAC digest, encrypted short-lived issuance replay copy, five-minute expiry, five failed attempts, 30-second cooldown, replacement invalidation, atomic single-use verification, audit, and idempotency semantics.
-- Add Parcel Service public OTP routes and internal REST coordination; collection commits status/history/unique collection record with `@Version`.
-- Test timeout retry, expiry, wrong-code lockout, replay, same-key concurrent requests, and cross-service partial failure.
+- Implemented six-digit generation, HMAC digest, encrypted short-lived issuance replay copy, five-minute expiry, five failed attempts, 30-second cooldown, replacement invalidation, atomic single-use verification, audit, and idempotency semantics.
+- Implemented Parcel Service public OTP routes and internal REST coordination; collection commits status/history/unique collection record with `@Version`.
+- Automated tests cover expiry, wrong-code lockout, replacement/cooldown, replay, concurrent verification, database migration, and service-token rejection. Network timeout/partial-commit fault injection remains for end-to-end hardening.
 - Dependency: Phase 1 contracts and Phase 4 parcel state model; can overlap with Notification work.
 
 ## Phase 6 — Gateway and end-to-end workflow

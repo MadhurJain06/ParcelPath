@@ -1,6 +1,6 @@
 # ParcelPath
 
-ParcelPath is a university campus parcel management system for registering deliveries, notifying students, issuing pickup OTPs, and recording counter collection. Phase 0 is approved. User Service and the core Parcel Service are implemented with database migrations and automated tests. Pickup/Notification Services and Eureka/Gateway/Zipkin remain unimplemented.
+ParcelPath is a university campus parcel management system for registering deliveries, notifying students, issuing pickup OTPs, and recording counter collection. Phase 0 is approved. User Service, Parcel Service core, and Pickup Service with Parcel-owned pickup orchestration are implemented with database migrations and automated tests. Notification Service and Eureka/Gateway/Zipkin remain unimplemented.
 
 ## Objectives
 
@@ -38,7 +38,7 @@ No performance result or latency guarantee is claimed before measurement. See [A
 
 ## Phase status
 
-Phase 0 is approved. User Service core and its one-time Admin bootstrap, plus the core Parcel Service, are implemented and verified. Pickup/Notification Services and Eureka/Gateway/Zipkin remain for later implementation phases.
+Phase 0 is approved. User Service core and its one-time Admin bootstrap, Parcel Service core, and Pickup Service/collection workflow are implemented. Notification Service delivery, Eureka/Gateway/Zipkin and distributed tracing remain for later phases.
 
 ## User Service local setup
 
@@ -77,3 +77,31 @@ Set-Location services/parcel-service
 ```
 
 Parcel Service listens on port 8082. Flyway applies its migration and Hibernate validates it. `PARCEL_DB_URL` defaults to `jdbc:postgresql://localhost:5432/parcelpath_parcels`; `PARCEL_DB_USERNAME` defaults to `parcel_service`. Registration idempotency is scoped by actor and operation; its request fingerprint and original response are kept for 24 hours. User IDs are stored as opaque UUID references until a cross-service identity lookup contract is approved.
+
+## Pickup workflow local setup
+
+Pickup Service owns `parcelpath_pickups` and listens on port 8083. It exposes only internal routes; public OTP routes remain in Parcel Service. Set these unique secrets in ignored `.env` using independent values from `openssl rand -base64 32`: `PICKUP_OTP_HMAC_SECRET_BASE64`, `PICKUP_OTP_ENCRYPTION_KEY_BASE64`, and `PICKUP_IDEMPOTENCY_HMAC_SECRET_BASE64`. Also set `PARCELPATH_INTERNAL_SERVICE_TOKEN` to a separate random value of at least 32 characters. Parcel Service uses the same internal token and `PICKUP_SERVICE_URL=http://localhost:8083`. Set `PICKUP_DB_URL`, `PICKUP_DB_USERNAME`, and `PICKUP_DB_PASSWORD` to the Pickup database connection values. Never log or commit these values.
+
+Start Pickup Service and Parcel Service in separate terminals, from the repository root:
+
+```powershell
+Set-Location services/pickup-service
+& 'C:\Program Files\Apache\Maven\apache-maven-3.9.16\bin\mvn.cmd' spring-boot:run
+```
+
+In another terminal:
+
+```powershell
+Set-Location services/parcel-service
+& 'C:\Program Files\Apache\Maven\apache-maven-3.9.16\bin\mvn.cmd' spring-boot:run
+```
+
+The pickup flow requires both services and PostgreSQL to be running. Flyway applies Pickup V1 and Parcel V2; do not reset or recreate the existing PostgreSQL volume.
+
+In Postman, authenticate using User Service and use the returned JWT:
+
+1. As Receptionist/Admin, register a parcel with `POST http://localhost:8082/api/v1/parcels` and mark it ready with `PATCH http://localhost:8082/api/v1/parcels/{parcelId}/ready`.
+2. As that parcel's Student, send `POST http://localhost:8082/api/v1/parcels/{parcelId}/pickup-otp` with `Authorization: Bearer <student-token>` and a unique `Idempotency-Key`. The student response contains the six-digit code.
+3. At the counter, send `POST http://localhost:8082/api/v1/parcels/{parcelId}/pickup-verifications` with `Authorization: Bearer <staff-token>`, a stable `Idempotency-Key`, and JSON `{"otp":"123456"}`. A valid code returns `COLLECTED`.
+
+Do not call Pickup Service directly from Postman. It requires the private `X-ParcelPath-Service-Token` header and is not a public client API.

@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Import;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
@@ -28,6 +29,8 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -51,11 +54,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 @Testcontainers
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(ParcelServiceIntegrationTests.JwtTestConfiguration.class)
+@Import({ParcelServiceIntegrationTests.JwtTestConfiguration.class,ParcelServiceIntegrationTests.PickupClientTestConfiguration.class})
 class ParcelServiceIntegrationTests {
 
     @TestConfiguration
@@ -64,6 +72,13 @@ class ParcelServiceIntegrationTests {
         JwtEncoder jwtEncoder(SecretKey jwtSecretKey) {
             return new NimbusJwtEncoder(new ImmutableSecret<SecurityContext>(jwtSecretKey));
         }
+    }
+
+    @TestConfiguration
+    static class PickupClientTestConfiguration {
+        @Bean RestClient.Builder pickupTestRestClientBuilder(){return RestClient.builder().baseUrl("http://pickup.test");}
+        @Bean MockRestServiceServer pickupMockServer(RestClient.Builder builder){return MockRestServiceServer.bindTo(builder).build();}
+        @Bean @Primary RestClient pickupTestClient(RestClient.Builder builder,MockRestServiceServer server){return builder.build();}
     }
 
     private static final String JWT_SECRET = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
@@ -84,12 +99,14 @@ class ParcelServiceIntegrationTests {
         registry.add("parcelpath.security.jwt.issuer", () -> "http://parcelpath.test/user-service");
         registry.add("parcelpath.security.jwt.audience", () -> "parcelpath-test-api");
         registry.add("parcelpath.idempotency.hmac-secret-base64", () -> IDEMPOTENCY_SECRET);
+        registry.add("parcelpath.internal.service-token", () -> "parcel-test-internal-service-token-value");
     }
 
     @Autowired MockMvc mockMvc;
     @Autowired JwtEncoder jwtEncoder;
     @Autowired JdbcTemplate jdbcTemplate;
     @Autowired ParcelService parcelService;
+    @Autowired MockRestServiceServer pickupMockServer;
 
     private UUID studentId;
     private UUID receptionistId;
@@ -97,6 +114,8 @@ class ParcelServiceIntegrationTests {
 
     @BeforeEach
     void cleanDatabase() {
+        pickupMockServer.reset();
+        jdbcTemplate.update("DELETE FROM collections");
         jdbcTemplate.update("DELETE FROM notification_outbox");
         jdbcTemplate.update("DELETE FROM parcel_status_history");
         jdbcTemplate.update("DELETE FROM request_idempotency");
@@ -113,6 +132,7 @@ class ParcelServiceIntegrationTests {
                 WHERE table_schema = 'public'
                   AND table_name IN ('parcels', 'parcel_status_history', 'notification_outbox', 'request_idempotency')
                 """, Integer.class));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='collections'", Integer.class));
     }
 
     @Test
@@ -190,6 +210,67 @@ class ParcelServiceIntegrationTests {
         mockMvc.perform(get("/api/v1/parcels").header("Authorization", studentToken)
                         .param("studentId", otherStudentId.toString()))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void publicPickupRoutesEnforceStudentAndStaffRolesAtParcelBoundary() throws Exception {
+        UUID parcelId=UUID.randomUUID();
+        mockMvc.perform(post("/api/v1/parcels/{id}/pickup-otp",parcelId)
+                        .header("Authorization",bearer(receptionistId,ParcelRole.RECEPTIONIST))
+                        .header("Idempotency-Key","otp-role-check"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/parcels/{id}/pickup-verifications",parcelId)
+                        .header("Authorization",bearer(studentId,ParcelRole.STUDENT))
+                        .header("Idempotency-Key","verify-role-check")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"otp\":\"123456\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/parcels/{id}/pickup-otp",parcelId)
+                        .header("Idempotency-Key","otp-no-auth"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void studentCanRequestOtpOnlyForOwnedReadyParcel() throws Exception {
+        UUID parcelId=UUID.fromString(extractId(register(studentId,receptionistId,"pickup-issue-create")));
+        parcelService.markReady(parcelId,new MarkReadyRequest(null),null,new AuthenticatedActor(receptionistId,ParcelRole.RECEPTIONIST));
+        pickupMockServer.expect(requestTo("http://pickup.test/internal/v1/otp/issue"))
+                .andExpect(method(org.springframework.http.HttpMethod.POST))
+                .andExpect(header("X-ParcelPath-Service-Token","parcel-test-internal-service-token-value"))
+                .andExpect(header("Idempotency-Key","student-issue-key"))
+                .andExpect(content().json("{\"parcelId\":\"%s\",\"studentId\":\"%s\"}".formatted(parcelId,studentId)))
+                .andRespond(withSuccess("{\"otp\":\"483921\",\"expiresAt\":\"2026-12-02T10:00:00Z\",\"parcelId\":\"%s\"}".formatted(parcelId),MediaType.APPLICATION_JSON));
+        mockMvc.perform(post("/api/v1/parcels/{id}/pickup-otp",parcelId)
+                        .header("Authorization",bearer(studentId,ParcelRole.STUDENT)).header("Idempotency-Key","student-issue-key"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.otp").value("483921"));
+        pickupMockServer.verify();
+        mockMvc.perform(post("/api/v1/parcels/{id}/pickup-otp",parcelId)
+                        .header("Authorization",bearer(otherStudentId,ParcelRole.STUDENT)).header("Idempotency-Key","wrong-owner-key"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void successfulPickupVerificationCommitsCollectionAndSameKeyReplay() throws Exception {
+        UUID parcelId=UUID.fromString(extractId(register(studentId,receptionistId,"pickup-verify-create")));
+        parcelService.markReady(parcelId,new MarkReadyRequest(null),null,new AuthenticatedActor(receptionistId,ParcelRole.RECEPTIONIST));
+        UUID operationId=UUID.randomUUID();
+        pickupMockServer.expect(requestTo("http://pickup.test/internal/v1/otp/verify"))
+                .andExpect(method(org.springframework.http.HttpMethod.POST))
+                .andExpect(header("X-ParcelPath-Service-Token","parcel-test-internal-service-token-value"))
+                .andExpect(content().json("{\"parcelId\":\"%s\",\"requestedBy\":\"%s\",\"otp\":\"483921\",\"idempotencyKey\":\"verify-key\"}".formatted(parcelId,receptionistId)))
+                .andRespond(withSuccess("{\"verified\":true,\"resultCode\":\"OTP_VERIFIED\",\"operationId\":\"%s\"}".formatted(operationId),MediaType.APPLICATION_JSON));
+        String url="/api/v1/parcels/{id}/pickup-verifications";
+        String token=bearer(receptionistId,ParcelRole.RECEPTIONIST);
+        String body="{\"otp\":\"483921\"}";
+        mockMvc.perform(post(url,parcelId).header("Authorization",token).header("Idempotency-Key","verify-key")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("COLLECTED"));
+        pickupMockServer.verify();
+        mockMvc.perform(post(url,parcelId).header("Authorization",token).header("Idempotency-Key","verify-key")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("COLLECTED"));
+        assertEquals("COLLECTED",jdbcTemplate.queryForObject("SELECT status FROM parcels WHERE id=?",String.class,parcelId));
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT count(*) FROM collections WHERE parcel_id=? AND pickup_operation_id=?",Integer.class,parcelId,operationId));
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT count(*) FROM parcel_status_history WHERE parcel_id=? AND to_status='COLLECTED'",Integer.class,parcelId));
     }
 
     @Test

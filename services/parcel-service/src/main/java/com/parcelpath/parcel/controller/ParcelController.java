@@ -8,6 +8,9 @@ import com.parcelpath.parcel.dto.ParcelListItem;
 import com.parcelpath.parcel.dto.ParcelRegistrationRequest;
 import com.parcelpath.parcel.dto.ParcelResponse;
 import com.parcelpath.parcel.dto.ReadyResponse;
+import com.parcelpath.parcel.dto.PickupOtpResponse;
+import com.parcelpath.parcel.dto.PickupVerificationRequest;
+import com.parcelpath.parcel.dto.PickupVerificationResponse;
 import com.parcelpath.parcel.entity.ParcelStatus;
 import com.parcelpath.parcel.security.AuthenticatedActor;
 import com.parcelpath.parcel.service.ParcelService;
@@ -90,5 +93,18 @@ public class ParcelController {
         RequestIdempotencyService.StoredResponse<ReadyResponse> result = parcelService.markReady(
                 parcelId, request, idempotencyKey, AuthenticatedActor.from(authentication));
         return ResponseEntity.status(result.status()).body(result.body());
+    }
+
+    @PostMapping("/{parcelId}/pickup-otp")
+    public ResponseEntity<PickupOtpResponse> requestPickupOtp(@PathVariable UUID parcelId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey, JwtAuthenticationToken authentication) {
+        return ResponseEntity.status(201).body(parcelService.requestPickupOtp(parcelId,idempotencyKey,AuthenticatedActor.from(authentication)));
+    }
+
+    @PostMapping("/{parcelId}/pickup-verifications")
+    public PickupVerificationResponse verifyPickup(@PathVariable UUID parcelId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody PickupVerificationRequest request, JwtAuthenticationToken authentication) {
+        return parcelService.verifyPickup(parcelId,request,idempotencyKey,AuthenticatedActor.from(authentication));
     }
 }

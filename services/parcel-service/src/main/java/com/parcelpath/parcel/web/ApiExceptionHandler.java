@@ -5,6 +5,10 @@ import com.parcelpath.parcel.exception.IdempotencyConflictException;
 import com.parcelpath.parcel.exception.InvalidParcelStateException;
 import com.parcelpath.parcel.exception.InvalidRequestException;
 import com.parcelpath.parcel.exception.ParcelNotFoundException;
+import com.parcelpath.parcel.exception.PickupVerificationException;
+import com.parcelpath.parcel.exception.PickupServiceUnavailableException;
+import com.parcelpath.parcel.exception.PickupCooldownException;
+import com.parcelpath.parcel.exception.PickupAttemptsLockedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -53,6 +57,32 @@ public class ApiExceptionHandler {
         String message = exception instanceof IdempotencyConflictException
                 ? exception.getMessage() : "Parcel state conflicts with this request.";
         return response(HttpStatus.CONFLICT, "CONFLICT", message);
+    }
+
+    @ExceptionHandler(PickupVerificationException.class)
+    ResponseEntity<ApiError> invalidOtp(PickupVerificationException exception) {
+        return response(HttpStatus.UNPROCESSABLE_ENTITY, exception.getResultCode(), exception.getMessage());
+    }
+
+    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
+    ResponseEntity<ApiError> forbidden(org.springframework.security.access.AccessDeniedException exception) {
+        return response(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access is not permitted.");
+    }
+
+    @ExceptionHandler(PickupServiceUnavailableException.class)
+    ResponseEntity<ApiError> pickupUnavailable(PickupServiceUnavailableException exception) {
+        return response(HttpStatus.SERVICE_UNAVAILABLE, "PICKUP_UNAVAILABLE", exception.getMessage());
+    }
+
+    @ExceptionHandler(PickupCooldownException.class)
+    ResponseEntity<ApiError> pickupCooldown(PickupCooldownException exception) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", "30")
+                .body(writer.body(429, "OTP_COOLDOWN", exception.getMessage()));
+    }
+
+    @ExceptionHandler(PickupAttemptsLockedException.class)
+    ResponseEntity<ApiError> pickupAttemptsLocked(PickupAttemptsLockedException exception) {
+        return response(HttpStatus.TOO_MANY_REQUESTS, "OTP_LOCKED", exception.getMessage());
     }
 
     @ExceptionHandler(Exception.class)

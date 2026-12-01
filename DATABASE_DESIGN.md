@@ -43,9 +43,9 @@ Student UUIDs are opaque references with no foreign key to `parcelpath_users`; P
 
 ### `collections`
 
-`id UUID PK`; `parcel_id UUID FK UNIQUE -> parcels.id`; `student_id UUID`; `verified_by UUID`; `collected_at TIMESTAMPTZ`; `pickup_operation_id UUID UNIQUE`. The unique parcel constraint prevents more than one collection record.
+`id UUID PK`; `parcel_id UUID FK UNIQUE -> parcels.id`; `student_id UUID`; `verified_by UUID`; `collected_at TIMESTAMPTZ`; `pickup_operation_id UUID UNIQUE`. The unique parcel constraint prevents more than one collection record. Parcel Flyway V2 creates this table with the Pickup workflow.
 
-This table is part of the approved final design but is not created by the initial Parcel Service core migration; it will be introduced with the OTP/collection implementation phase.
+The table is created by `V2__add_parcel_collections.sql` with the Pickup/collection implementation.
 
 ### `notification_outbox`
 
@@ -59,13 +59,13 @@ This table is part of the approved final design but is not created by the initia
 
 ### `pickup_otps`
 
-`id UUID PK`; `parcel_id UUID`; `student_id UUID`; `otp_digest VARCHAR NOT NULL`; `response_ciphertext BYTEA nullable`; `created_at`; `expires_at` (creation + five minutes); `failed_attempts INT NOT NULL DEFAULT 0`; `status` (`ACTIVE`, `REDEEMED`, `EXPIRED`, `LOCKED`, `REPLACED`); `redeemed_at nullable`; `redeemed_by UUID nullable`; `version BIGINT`.
+`id UUID PK`; `parcel_id UUID`; `student_id UUID`; `otp_digest BYTEA NOT NULL`; `response_ciphertext BYTEA nullable`; `idempotency_key VARCHAR(128) NOT NULL`; `request_fingerprint CHAR(64) NOT NULL`; `created_at`; `expires_at` (creation + five minutes); `failed_attempts INT NOT NULL DEFAULT 0`; `status` (`ACTIVE`, `REDEEMED`, `EXPIRED`, `LOCKED`, `REPLACED`); `redeemed_at nullable`; `redeemed_by UUID nullable`; `version BIGINT`. Unique `(student_id, idempotency_key)` scopes issuance retry keys; a partial unique index permits at most one `ACTIVE` OTP per parcel.
 
-`otp_digest` is HMAC-SHA256 over the six-digit code with a server-side secret. `response_ciphertext` is an optional authenticated-encrypted copy used only to reproduce the original issuance response on same-key timeout retry; it uses a separate environment-supplied encryption key and is deleted when the OTP expires or is replaced. Plaintext is never persisted or logged. Enforce one active OTP per parcel/student in service logic and through an appropriate partial unique index if supported by the chosen migration approach. Lookup index: `(parcel_id, student_id, status)`.
+`otp_digest` is HMAC-SHA256 over the six-digit code with a server-side secret. `response_ciphertext` is an AES-GCM copy used only to reproduce the original issuance response on same-key timeout retry; a 12-byte nonce is stored with the ciphertext. It uses a separate environment-supplied encryption key and is cleared when replaced/redeemed or by scheduled cleanup within 60 seconds of expiry. Plaintext is never persisted or logged. PostgreSQL advisory locks serialize issuance per parcel and active row locks serialize verification. Lookup index: `(parcel_id, student_id, status)`.
 
 ### `verification_operations`
 
-`id UUID PK`; `operation_scope`; `requested_by UUID`; `idempotency_key`; `request_fingerprint` (keyed HMAC of canonical request); `otp_id UUID`; `parcel_id UUID`; `outcome`; `result_code`; `created_at`; `completed_at`; response result fields needed for replay. Unique `(operation_scope, requested_by, idempotency_key)`. Persist without submitted OTP. Same key/same fingerprint returns stored outcome; different fingerprint conflicts. A keyed HMAC prevents offline OTP guessing from a database dump. Keep for at least the OTP audit retention period so partial collection retry can resolve a redeemed code.
+`id UUID PK`; `operation_scope`; `requested_by UUID`; `idempotency_key`; `request_fingerprint` (keyed HMAC of canonical request); `otp_id UUID nullable`; `parcel_id UUID`; `outcome`; `result_code`; `created_at`; `completed_at`. Unique `(operation_scope, requested_by, idempotency_key)`. Persist without submitted OTP. Same key/same fingerprint returns stored outcome; different fingerprint conflicts. A keyed HMAC prevents offline OTP guessing from a database dump. Keep for at least the OTP audit retention period so partial collection retry can resolve a redeemed code. Retention duration is not set yet.
 
 ## Notification Service — `parcelpath_notifications`
 
@@ -92,6 +92,7 @@ Only relationships among tables within the same named service database are physi
 - Unique constraints cover tracking code, one collection per parcel, notification source event, and scoped idempotency keys.
 - Parcel Service commits state, status history, and collection row together, guarded by `@Version` and `status = AWAITING_PICKUP`.
 - Pickup Service atomically checks expiry and attempt count and redeems only an `ACTIVE` OTP. Concurrent request keys serialize through unique operation creation and conditional update.
+- Pickup migration is `V1__create_pickup_schema.sql`; Parcel migration V2 adds collections. Each service migrates only its own database.
 - These guarantees are local to each database. No database transaction crosses service boundaries; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 User Service credentials are environment supplied. The Docker initialization script reads DB-role passwords from the container environment and runs only when PostgreSQL initializes a new data directory. Updating the script does not change passwords in an existing database volume.

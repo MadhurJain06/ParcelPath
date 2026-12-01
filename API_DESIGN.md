@@ -30,6 +30,8 @@ For idempotent operations, `Idempotency-Key` is scoped by operation and actor an
 
 Internal service operations, including OTP create/verify, use service discovery and service credentials; they are not public Gateway endpoints.
 
+Current local Pickup Service internal routes are `POST /internal/v1/otp/issue` and `POST /internal/v1/otp/verify` on port 8083. They require `X-ParcelPath-Service-Token`, configured identically in Parcel and Pickup Service environments. These routes are not part of the client API and must not be added to Gateway routing.
+
 ## Example requests and responses
 
 ### Login
@@ -94,7 +96,7 @@ Status history accepts the same `page` and `size` parameters (defaults 0 and 20,
 {"otp":"483921","expiresAt":"2026-12-01T10:40:00Z","parcelId":"0a86e129-a2fa-4f1f-9eb4-af124317c3ef"}
 ```
 
-Expiry is five minutes from issue. The response is student-only; staff responses never contain OTP or digest. Same key and same request during validity returns the same issuance result. New key inside 30-second cooldown gets `429` with `Retry-After`. After cooldown a new issuance replaces and invalidates the previous active code.
+Expiry is five minutes from issue. The response is student-only; staff responses never contain OTP or digest. Same key and same request while that issuance remains active returns the same response. A new key inside the 30-second cooldown gets `429` with `Retry-After`; after cooldown a new issuance replaces the active code and clears its encrypted response copy. New issue keys are unique per student and are not reusable after expiration/replacement.
 
 ### Verify and collect
 
@@ -111,6 +113,12 @@ Expiry is five minutes from issue. The response is student-only; staff responses
 ```
 
 Same key/same request returns the original result; same key/different OTP returns `409`. Concurrent same-key requests return one result. A different key cannot replay a redeemed OTP. If Pickup commits redemption and Parcel Service fails, retry with the same key lets Parcel Service finish its local collection transaction.
+
+## Internal Pickup operations (service-to-service only)
+
+`POST /internal/v1/otp/issue`, header `X-ParcelPath-Service-Token` and `Idempotency-Key`, accepts `{"parcelId":"<uuid>","studentId":"<uuid>"}` and returns the same code/expiry shape as the public Student response. This plaintext response is consumed only by Parcel Service and is never returned to staff.
+
+`POST /internal/v1/otp/verify`, header `X-ParcelPath-Service-Token`, accepts `{"parcelId":"<uuid>","requestedBy":"<staff-user-uuid>","otp":"123456","idempotencyKey":"<key>"}`. It returns `{"verified":true,"resultCode":"OTP_VERIFIED","operationId":"<uuid>"}` on success; unsuccessful checks return `verified:false` and a result code. The submitted OTP is never persisted; the keyed fingerprint is.
 
 ### Notifications
 
@@ -132,4 +140,4 @@ Implemented routes: login, Admin user creation, self/Admin profile lookup, Admin
 
 The endpoint table marks login as rate limited, but no login rate limiter is active in User Service. Apply the limit at Gateway when that service is implemented, after an approved threshold is selected.
 
-Parcel Service core routes are implemented through ready and history. The student list alias `/api/v1/parcels/my`, exact staff search filters (`studentId`, `status`, `trackingCode`), page size maximum 100, and field limits are implementation additions recorded in DECISIONS.md. `studentId` is accepted as an opaque UUID in this phase; User Service does not validate the referenced student.
+Parcel Service core routes are implemented through ready, history, OTP issue, verification, and collection. The student list alias `/api/v1/parcels/my`, exact staff search filters (`studentId`, `status`, `trackingCode`), page size maximum 100, and field limits are implementation additions recorded in DECISIONS.md. `studentId` is accepted as an opaque UUID in this phase; User Service does not validate the referenced student.
