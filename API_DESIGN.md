@@ -2,9 +2,11 @@
 
 ## Conventions and routing
 
-Approved stack baseline: Java 21, Spring Boot 4.1.3, and Spring Cloud 2025.1.5. Public base path is `/api/v1`; all calls go through Gateway. Gateway routes `/api/v1/auth/**` and `/api/v1/users/**` to User Service, `/api/v1/parcels/**` (including both pickup operations) to Parcel Service, and `/api/v1/notifications/**` to Notification Service. There is no public `/pickup/**` route. Parcel Service calls Pickup Service internally over REST.
+Approved stack baseline: Java 21, Spring Boot 4.1.3, and Spring Cloud 2025.1.5. Public base path is `/api/v1`; normal client calls use Gateway at port 8080 (direct service ports remain available for local debugging). Gateway routes `/api/v1/auth/**` and `/api/v1/users/**` to User Service, `/api/v1/parcels/**` (including both public pickup operations) to Parcel Service, and `/api/v1/notifications/**` to Notification Service. Explicit routes use Eureka service IDs; discovery-generated routes are disabled. There is no public `/pickup/**` route or route for `/internal/**`. Parcel Service calls Pickup Service internally over REST.
 
-Protected calls use `Authorization: Bearer <JWT>`. JWT claims are `sub` (UUID), singular `role`, `iss`, `aud`, `iat`, `exp`; signing is HS256. Services enforce role and ownership independently. JSON uses camelCase; list endpoints are paginated. Errors include timestamp, status, code, message, and traceId.
+Protected calls use `Authorization: Bearer <JWT>`. JWT claims are `sub` (UUID), singular `role`, `iss`, `aud`, `iat`, `exp`; signing is HS256. The Gateway forwards the token without validating or transforming it; owning services remain responsible for JWT validation, role checks, and resource ownership. JSON uses camelCase; list endpoints are paginated. Errors include timestamp, status, code, message, and traceId.
+
+Micrometer Tracing consumes and produces W3C `traceparent` context across HTTP requests. The Gateway forwards the active context to routed services; Parcel's HTTP clients propagate it to Pickup. Parcel's asynchronous outbox delivery begins a separate delivery trace and propagates it to Notification Service. Tracing headers do not change request or response bodies or authorization rules. Logs and spans must exclude credentials, JWT values, OTPs, and request bodies.
 
 For idempotent operations, `Idempotency-Key` is scoped by operation and actor and bound to a keyed HMAC fingerprint of the canonical request (including an OTP if present), avoiding offline guessing from a database dump. Same key/same request returns original status and body; same key/different request returns `409`. Concurrent same-key requests resolve to one committed result. Intake keys live 24 hours after completion; OTP issuance keys and encrypted retry response last no longer than the five-minute OTP; verification operation rows follow OTP audit retention. Notification deduplicates on outbox event ID.
 
@@ -26,11 +28,12 @@ For idempotent operations, `Idempotency-Key` is scoped by operation and actor an
 | `POST /api/v1/parcels/{parcelId}/pickup-otp` | Parcel (coordinates Pickup) | Student (owner) | Issue six-digit OTP; plaintext returned only to student |
 | `POST /api/v1/parcels/{parcelId}/pickup-verifications` | Parcel (coordinates Pickup) | Receptionist, Admin | Verify OTP and complete collection |
 | `GET /api/v1/notifications` | Notification | Student (own only) | List own in-app notifications |
+| `GET /api/v1/notifications/unread` | Notification | Student (own only) | List own unread in-app notifications |
 | `PATCH /api/v1/notifications/{notificationId}/read` | Notification | Student (owner) | Mark own notification read |
 
-Internal service operations, including OTP create/verify, use service discovery and service credentials; they are not public Gateway endpoints.
+Internal service operations, including OTP create/verify and ready-event delivery, use service credentials; they are not public Gateway endpoints.
 
-Current local Pickup Service internal routes are `POST /internal/v1/otp/issue` and `POST /internal/v1/otp/verify` on port 8083. They require `X-ParcelPath-Service-Token`, configured identically in Parcel and Pickup Service environments. These routes are not part of the client API and must not be added to Gateway routing.
+Current Pickup Service internal routes are `POST /internal/v1/otp/issue` and `POST /internal/v1/otp/verify` on port 8083. Notification Service accepts `POST /internal/v1/events/parcel-ready` for Parcel's outbox dispatcher. Internal routes require `X-ParcelPath-Service-Token`, configured identically in the calling and receiving service environments. These routes are not part of the client API and must not be added to Gateway routing.
 
 ## Example requests and responses
 

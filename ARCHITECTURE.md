@@ -37,7 +37,7 @@ flowchart LR
   NS -. traces .-> Z
 ```
 
-Public Gateway routes are `/api/v1/auth/**` and `/api/v1/users/**` to User Service, `/api/v1/parcels/**` (including both pickup operations) to Parcel Service, and `/api/v1/notifications/**` to Notification Service. There is no public `/pickup/**` route. Pickup Service is internal and discovered by Parcel Service. Clients do not call internal service addresses directly.
+Public Gateway routes are `/api/v1/auth/**` and `/api/v1/users/**` to User Service, `/api/v1/parcels/**` (including both public pickup operations) to Parcel Service, and `/api/v1/notifications/**` to Notification Service. These explicit routes use `lb://` service IDs. Eureka's automatic route locator is disabled, so Pickup Service and internal `/internal/**` endpoints are never exposed through the Gateway. All four business services and the Gateway register with the standalone Eureka Server. Normal client access uses the Gateway; direct service ports remain available for local debugging. Parcel-to-Pickup continues to use the existing `PICKUP_SERVICE_URL` configuration.
 
 ## Service responsibilities
 
@@ -74,10 +74,14 @@ Parcel Service implements registration, retrieval, owner/staff lists and history
 
 ### Infrastructure
 
-- **Eureka Server:** service registration and discovery.
-- **API Gateway:** routes public traffic, validates JWTs, applies basic edge rate limits, and propagates trace context. Each service also validates authorization and resource ownership.
-- **Zipkin:** receives Micrometer Tracing spans. Passwords, JWTs, OTPs, hashes, and sensitive personal data must not enter logs or spans.
-- **PostgreSQL:** one local container with four databases and distinct service credentials. Eureka, Gateway, and Zipkin are separate applications/containers.
+- **Eureka Server:** standalone registry at port 8761. It does not register itself or fetch a registry.
+- **API Gateway:** routes the four approved public path groups using Eureka service IDs. It forwards requests without parsing JWTs or duplicating authorization; each business service continues to validate JWT signature, issuer, audience, role, and resource ownership. The login rate limit remains deferred until an approved threshold exists.
+- **Zipkin:** official `openzipkin/zipkin:3.5.1` image on port 9411, using its default in-memory store for local development. Applications export Micrometer Tracing spans through Brave. Passwords, JWTs, OTPs, service tokens, hashes, request bodies, and sensitive personal data must not enter logs or spans.
+- **PostgreSQL:** one local container with four databases and distinct service credentials. Eureka and Gateway are Java applications; Zipkin is a Docker container.
+
+All four business services and Gateway use Boot's Brave/Zipkin tracing starter. W3C trace context is consumed and produced across the Gateway and HTTP clients. Parcel's Pickup and Notification `RestClient`s use Spring Boot's observation-aware builder; hand-built clients would bypass propagation. The outbox dispatcher runs outside the `/ready` request, so each event-delivery attempt creates its own trace and the Notification Service request is a child span of that delivery trace. No schema change is required. Console logs use structured Logstash JSON and include the Micrometer `traceId` and `spanId` MDC fields. Zipkin export is asynchronous with bounded connection/read timeouts; the reporter is best effort and does not participate in business transactions.
+
+Service names, Zipkin endpoint, sampling probability, and structured log format are environment-configurable. Defaults are `user-service`, `parcel-service`, `pickup-service`, `notification-service`, `api-gateway`, `http://localhost:9411/api/v2/spans`, `1.0`, and `logstash`. Service names must continue to match the Eureka IDs referenced by Gateway routes.
 
 ## First-Admin bootstrap
 
@@ -93,7 +97,7 @@ Parcel Service runs independently on port 8082 with its own `parcelpath_parcels`
 
 Notification Service runs on port 8084 against its exclusively owned `parcelpath_notifications` database and Flyway V1. It accepts shared-token-protected internal parcel-ready events, deduplicates atomically by event ID, and exposes Student-only list/unread/read operations scoped by the JWT subject. Notifications are in-app only.
 
-Pickup Service runs independently on port 8083 with its own `parcelpath_pickups` credentials and Flyway V1. It stores HMAC digests and short-lived AES-GCM encrypted issuance responses, verifies using a five-attempt lockout, five-minute expiry, and 30-second cooldown, and uses PostgreSQL locks for atomic issue/redemption. Parcel-to-Pickup REST uses a shared random service token while Eureka and service identity infrastructure are deferred. Both services read the same private token from environment configuration.
+Pickup Service runs independently on port 8083 with its own `parcelpath_pickups` credentials and Flyway V1. It stores HMAC digests and short-lived AES-GCM encrypted issuance responses, verifies using a five-attempt lockout, five-minute expiry, and 30-second cooldown, and uses PostgreSQL locks for atomic issue/redemption. It registers with Eureka but retains the configured direct URL for Parcel-to-Pickup REST; internal operations still require the shared random service token.
 
 ## Communication flows
 

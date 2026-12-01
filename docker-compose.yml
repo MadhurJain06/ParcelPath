@@ -17,5 +17,12 @@
       - postgres_data:/var/lib/postgresql/data
       - ./database/init:/docker-entrypoint-initdb.d
 
+  zipkin:
+    image: openzipkin/zipkin:3.5.1
+    container_name: parcelpath-zipkin
+    restart: unless-stopped
+    ports:
+      - "${ZIPKIN_HOST_PORT:-9411}:9411"
+
 volumes:
   postgres_data:

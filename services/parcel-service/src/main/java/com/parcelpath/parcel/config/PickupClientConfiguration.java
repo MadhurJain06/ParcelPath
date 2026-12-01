@@ -8,9 +8,9 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 @Configuration
 public class PickupClientConfiguration {
-    @Bean RestClient pickupRestClient(@Value("${parcelpath.pickup-service.url}") String url){
+    @Bean RestClient pickupRestClient(RestClient.Builder builder, @Value("${parcelpath.pickup-service.url}") String url){
         var factory=new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build());
         factory.setReadTimeout(Duration.ofSeconds(5));
-        return RestClient.builder().baseUrl(url).requestFactory(factory).build();
+        return builder.clone().baseUrl(url).requestFactory(factory).build();
     }
 }

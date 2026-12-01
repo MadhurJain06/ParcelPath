@@ -11,14 +11,14 @@ Deliver and approve the seven source-of-truth documents. **Complete.**
 - Pin compatible Java 21 / Spring Boot 4.1.3 / Spring Cloud 2025.1.5 / Maven baseline. **Complete and verified.**
 - Define repository structure, profiles, common error envelope, service credentials, JWT issuer/audience, one-hour default expiry, HS256 secret provisioning/rotation, OTP HMAC/encryption secrets, clock/UUID conventions, timeouts, and trace propagation.
 - Ensure secrets are environment supplied and excluded from Git.
-- User Service baseline and environment configuration are established. Shared cross-service tracing and service credential conventions remain for later phases.
+- User Service baseline and environment configuration are established. Shared service credential convention remains; cross-service tracing was configured with Gateway and infrastructure work in Phase 6.
 
 ## Phase 2 — Local infrastructure and service skeletons
 
 - Create one PostgreSQL container initialized with four databases and distinct service users/credentials.
 - Add separate Eureka, API Gateway, and Zipkin applications/containers plus Docker Compose.
 - Create business service skeletons with health endpoints, discovery, tracing, OpenAPI, and separate migrations.
-- PostgreSQL Compose and four databases already exist; User, Parcel, Pickup, and Notification services have Flyway migrations. Eureka/Gateway/Zipkin remain unimplemented.
+- PostgreSQL Compose and four databases already exist; User, Parcel, Pickup, and Notification services have Flyway migrations. Eureka and API Gateway are implemented. Compose runs PostgreSQL and local Zipkin; Java services run directly through Maven for local debugging.
 - Dependency: Phase 1 version/config decisions.
 
 ## Phase 3 — User Service and authentication
@@ -44,9 +44,10 @@ Deliver and approve the seven source-of-truth documents. **Complete.**
 
 ## Phase 6 — Gateway and end-to-end workflow
 
-- Route auth/users to User Service, all public parcel and pickup paths to Parcel Service, notifications to Notification Service; do not expose `/pickup/**` publicly.
-- Add JWT edge validation, service-level authorization, trace propagation, rate limiting, and service credentials.
-- Exercise intake → ready → notification → OTP → collection and outage/retry paths.
+- Eureka standalone server and API Gateway are implemented. All four business services and Gateway register with Eureka; Gateway uses explicit routes for auth/users, parcels, and notifications. Pickup and `/internal/**` paths are not exposed.
+- Gateway forwards JWTs unchanged; authentication, role authorization, and ownership checks remain in the business services. Login rate limiting remains deferred until a threshold is approved.
+- Gateway integration tests verify route resolution, method/body/status/response and auth/idempotency header forwarding, internal-route rejection, and unavailable-service behavior. Full end-to-end workflow and outage/retry exercise remain pending.
+- Brave/Zipkin tracing is configured on Gateway and all business services. Parcel outbound clients use Boot's observation-aware `RestClient.Builder`; scheduled outbox deliveries use a separate trace. Local end-to-end Zipkin verification remains pending until Docker can run alongside all services.
 - Dependency: Phases 3–5.
 
 ## Phase 7 — Verification, hardening, and demonstrations
