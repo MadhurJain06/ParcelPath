@@ -16,6 +16,7 @@ class TracingConfigurationTests {
         }
         assertEquals("${USER_SERVICE_NAME:user-service}", properties.getProperty("spring.application.name"));
         assertEquals("${TRACING_SAMPLING_PROBABILITY:1.0}", properties.getProperty("management.tracing.sampling.probability"));
+        assertEquals("W3C", properties.getProperty("management.tracing.propagation.type"));
         assertEquals("${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}", properties.getProperty("management.tracing.export.zipkin.endpoint"));
         assertEquals("${STRUCTURED_LOG_FORMAT:logstash}", properties.getProperty("logging.structured.format.console"));
     }

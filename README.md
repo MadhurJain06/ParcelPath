@@ -9,6 +9,10 @@ ParcelPath is a university campus parcel management system for registering deliv
 - Demonstrate manageable REST microservices with service discovery, centralized routing, independent data ownership, and distributed tracing.
 - Provide a basis for automated tests and two reproducible 100-concurrent-request demonstrations.
 
+## React frontend
+
+The Phase 7 frontend foundation is in [`frontend/`](frontend/README.md). It uses React 19, Vite, Tailwind CSS, shadcn-style UI primitives, React Router, Axios, Zustand, and Lucide. Start backend services and API Gateway first, then run `npm install` and `npm run dev` from `frontend/`. The browser client uses `http://localhost:8080` by default; configure `VITE_API_BASE_URL` in `frontend/.env.local` to change it. The Gateway allows the exact development origin `http://localhost:5173`, methods `GET, POST, PUT, PATCH, DELETE, OPTIONS`, and headers `Authorization, Content-Type, Idempotency-Key`; credentials are disabled. Restart Gateway after changing its CORS settings. Authentication and role dashboards are implemented; business workflows remain out of scope for this phase.
+
 ## Roles and lifecycle
 
 Each account has exactly one role: `ADMIN`, `RECEPTIONIST`, or `STUDENT`. Login uses `universityId` and password. The normal parcel lifecycle is exactly:

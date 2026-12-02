@@ -67,6 +67,7 @@ class GatewayRoutingIntegrationTests {
     void onlyApprovedPublicServicesAreDiscoverableAndRouted() throws Exception {
         assertEquals("api-gateway", environment.getProperty("spring.application.name"));
         assertEquals(1.0, environment.getProperty("management.tracing.sampling.probability", Double.class));
+        assertEquals("W3C", environment.getProperty("management.tracing.propagation.type"));
         assertTrue(environment.getProperty("management.tracing.export.zipkin.endpoint").endsWith("/api/v2/spans"));
         assertEquals(Set.of("user-service", "parcel-service", "pickup-service", "notification-service"),
                 Set.copyOf(discoveryClient.getServices()));
@@ -92,6 +93,42 @@ class GatewayRoutingIntegrationTests {
         assertEquals(body, captured.body());
         assertEquals("Bearer gateway-forwarding-test", captured.authorization());
         assertEquals("gateway-key-1", captured.idempotencyKey());
+    }
+
+    @Test
+    void allowsFrontendCorsPreflightForLogin() throws Exception {
+        var response = send("OPTIONS", "/api/v1/auth/login", null, Map.of(
+                "Origin", "http://localhost:5173",
+                "Access-Control-Request-Method", "POST",
+                "Access-Control-Request-Headers", "authorization,content-type,idempotency-key"));
+
+        assertTrue(response.statusCode() >= 200 && response.statusCode() < 300);
+        assertEquals("http://localhost:5173", response.headers().firstValue("Access-Control-Allow-Origin").orElse(null));
+        assertNotEquals("*", response.headers().firstValue("Access-Control-Allow-Origin").orElse(null));
+        assertEquals(Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"),
+                csvHeader(response, "Access-Control-Allow-Methods"));
+        assertEquals(Set.of("authorization", "content-type", "idempotency-key"),
+                csvHeader(response, "Access-Control-Allow-Headers").stream().map(String::toLowerCase).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(1, response.headers().allValues("Access-Control-Allow-Origin").size());
+
+        var otherOrigin = send("OPTIONS", "/api/v1/auth/login", null, Map.of(
+                "Origin", "http://localhost:5174",
+                "Access-Control-Request-Method", "POST"));
+        assertTrue(otherOrigin.statusCode() >= 400);
+        assertTrue(otherOrigin.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+    }
+
+    @Test
+    void acceptsCorsLoginPostAndReturnsOriginHeader() throws Exception {
+        var response = send("POST", "/api/v1/auth/login", "{\"universityId\":\"s123456\",\"password\":\"browser-test\"}", Map.of(
+                "Origin", "http://localhost:5173",
+                "Content-Type", "application/json"));
+
+        assertEquals(202, response.statusCode());
+        assertEquals("http://localhost:5173", response.headers().firstValue("Access-Control-Allow-Origin").orElse(null));
+        assertEquals(1, response.headers().allValues("Access-Control-Allow-Origin").size());
+        assertEquals("{\"service\":\"user-service\"}", response.body());
+        assertEquals("POST", SERVICES.get("user-service").lastRequest.get().method());
     }
 
     @Test
@@ -124,6 +161,10 @@ class GatewayRoutingIntegrationTests {
         headers.forEach(builder::header);
         builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         return CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static Set<String> csvHeader(HttpResponse<?> response, String name) {
+        return Set.of(response.headers().firstValue(name).orElseThrow().split("\\s*,\\s*"));
     }
 
     private static Map<String, EchoService> startServices() {
