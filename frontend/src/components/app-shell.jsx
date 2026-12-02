@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { Bell, ChevronDown, Command, LayoutDashboard, LogOut, Menu, Package, X } from 'lucide-react'
+import { Bell, ChevronDown, ClipboardCheck, Command, LayoutDashboard, LogOut, Menu, Package, Plus, Search, Truck, X } from 'lucide-react'
 import { Button } from './ui/button.jsx'
 import { initials } from '../lib/utils.js'
 import { roleHome, roleLabels } from '../routes/roles.js'
@@ -11,6 +11,15 @@ export function AppShell({ role }) {
   const logout = useAuthStore((state) => state.logout)
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
+  const navigation = role === 'RECEPTIONIST'
+    ? [
+        { to: '/receptionist', label: 'Overview', icon: LayoutDashboard, end: true },
+        { to: '/receptionist/parcels', label: 'All parcels', icon: Search },
+        { to: '/receptionist/parcels/new', label: 'Register parcel', icon: Plus },
+        { to: '/receptionist/ready', label: 'Ready for pickup', icon: Truck },
+        { to: '/receptionist/verify', label: 'Collection verification', icon: ClipboardCheck },
+      ]
+    : [{ to: roleHome[role], label: 'Overview', icon: LayoutDashboard, end: true }]
 
   const signOut = () => {
     logout()
@@ -31,9 +40,9 @@ export function AppShell({ role }) {
 
         <div className="mt-10 px-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Workspace</div>
         <nav className="mt-3 space-y-1" aria-label="Main navigation">
-          <NavLink to={roleHome[role]} end onClick={() => setMenuOpen(false)} className={({ isActive }) => `flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-semibold transition ${isActive ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`}>
-            <LayoutDashboard size={18} /> Overview
-          </NavLink>
+          {navigation.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={to} end={end} onClick={() => setMenuOpen(false)} className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition ${isActive ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`}>
+            <Icon size={18} /> {label}
+          </NavLink>)}
         </nav>
 
         <div className="mt-auto rounded-2xl bg-slate-50 p-4">

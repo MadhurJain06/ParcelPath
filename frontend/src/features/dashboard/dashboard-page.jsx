@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { ArrowUpRight, Bell, Boxes, CheckCircle2, Clock3, Package, RefreshCw, ShieldCheck, Users } from 'lucide-react'
 import { getApiError } from '../../api/client.js'
 import { notificationApi, parcelApi } from '../../api/endpoints.js'
@@ -68,7 +69,7 @@ export function DashboardPage({ role }) {
 
       {role === 'STUDENT' && <section className="mt-8">
         <div className="mb-4 flex items-end justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.15em] text-indigo-600">Your activity</p><h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Recent parcels</h2></div><span className="text-xs font-medium text-slate-400">Showing latest 5</span></div>
-        <Card><ParcelTable parcels={parcels} loading={loading} emptyTitle="Nothing to track yet" emptyText="When a parcel is registered for you, it will appear here." /></Card>
+        <Card><ParcelTable parcels={parcels} loading={loading} clickable emptyTitle="Nothing to track yet" emptyText="When a parcel is registered for you, it will appear here." /></Card>
       </section>}
 
       {role === 'RECEPTIONIST' && <section className="mt-8">
@@ -92,11 +93,16 @@ function MetricCard({ icon: Icon, label, value, detail, color, loading }) {
   return <Card><CardContent className="flex items-start justify-between pt-5 sm:pt-6"><div><p className="text-sm font-medium text-slate-500">{label}</p><p className="mt-3 text-3xl font-semibold tracking-tight text-slate-950">{loading ? <span className="inline-block h-9 w-14 animate-pulse rounded-lg bg-slate-100" /> : value}</p><p className="mt-1.5 text-xs text-slate-400">{detail}</p></div><span className={`grid size-11 place-items-center rounded-xl ${colors[color]}`}><Icon size={20} /></span></CardContent></Card>
 }
 
-function ParcelTable({ parcels, loading, emptyTitle, emptyText }) {
+function ParcelTable({ parcels, loading, clickable = false, emptyTitle, emptyText }) {
   return <>
     <div className="grid grid-cols-[1fr_auto] border-b border-slate-100 px-5 py-3 text-[10px] font-bold uppercase tracking-[0.13em] text-slate-400 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:px-6"><span>Parcel</span><span className="hidden sm:block">Received</span><span className="hidden sm:block">Status</span><span className="text-right">State</span></div>
     {loading ? <div className="space-y-3 p-5 sm:p-6">{[0, 1, 2].map((item) => <div key={item} className="h-12 animate-pulse rounded-xl bg-slate-50" />)}</div>
-      : parcels.length ? <div className="divide-y divide-slate-100">{parcels.map((parcel) => <div key={parcel.id} className="grid grid-cols-[1fr_auto] items-center gap-2 px-5 py-4 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:px-6"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{parcel.trackingCode}</p><p className="mt-1 text-xs text-slate-400 sm:hidden">{formatDate(parcel.receivedAt)}</p></div><span className="hidden text-sm text-slate-500 sm:block">{formatDate(parcel.receivedAt)}</span><span className="hidden sm:block"><StatusBadge status={parcel.status} /></span><span className="justify-self-end"><span className="sm:hidden"><StatusBadge status={parcel.status} /></span><span className="hidden text-slate-300 sm:block"><ArrowUpRight size={16} /></span></span></div>)}</div>
+      : parcels.length ? <div className="divide-y divide-slate-100">{parcels.map((parcel) => {
+        const row = <><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{parcel.trackingCode}</p><p className="mt-1 text-xs text-slate-400 sm:hidden">{formatDate(parcel.receivedAt)}</p></div><span className="hidden text-sm text-slate-500 sm:block">{formatDate(parcel.receivedAt)}</span><span className="hidden sm:block"><StatusBadge status={parcel.status} /></span><span className="justify-self-end"><span className="sm:hidden"><StatusBadge status={parcel.status} /></span><span className="hidden text-slate-300 sm:block"><ArrowUpRight size={16} /></span></span></>
+        return clickable
+          ? <Link key={parcel.id} to={`/student/parcels/${parcel.id}`} aria-label={`View parcel ${parcel.trackingCode}`} className="grid grid-cols-[1fr_auto] items-center gap-2 px-5 py-4 transition hover:bg-indigo-50/50 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:px-6">{row}</Link>
+          : <div key={parcel.id} className="grid grid-cols-[1fr_auto] items-center gap-2 px-5 py-4 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:px-6">{row}</div>
+      })}</div>
       : <div className="px-5 py-12 text-center sm:px-6"><span className="mx-auto grid size-12 place-items-center rounded-2xl bg-slate-50 text-slate-400"><Package size={21} /></span><p className="mt-4 text-sm font-semibold text-slate-800">{emptyTitle}</p><p className="mt-1.5 text-sm text-slate-400">{emptyText}</p></div>}
   </>
 }

@@ -21,6 +21,20 @@ body { min-width: 320px; min-height: 100vh; margin: 0; }
 button, input { font: inherit; }
 button { cursor: pointer; }
 
+.parcel-modal {
+  width: min(92vw, 520px);
+  max-width: 520px;
+  max-height: min(88vh, 760px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 20px;
+  background: white;
+  color: #0f172a;
+  box-shadow: 0 24px 80px rgb(15 23 42 / 0.22);
+}
+.parcel-modal::backdrop { background: rgb(15 23 42 / 0.52); backdrop-filter: blur(3px); }
+
 .login-grid {
   background-image: linear-gradient(rgb(255 255 255 / 0.08) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 0.08) 1px, transparent 1px);
   background-size: 52px 52px;
