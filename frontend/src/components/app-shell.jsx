@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { Bell, ChevronDown, ClipboardCheck, Command, LayoutDashboard, LogOut, Menu, Package, Plus, Search, Truck, X } from 'lucide-react'
+import { Bell, ChevronDown, ClipboardCheck, Command, LayoutDashboard, LogOut, Menu, Package, Plus, Search, Truck, Users, X } from 'lucide-react'
 import { Button } from './ui/button.jsx'
 import { initials } from '../lib/utils.js'
 import { roleHome, roleLabels } from '../routes/roles.js'
@@ -11,7 +11,14 @@ export function AppShell({ role }) {
   const logout = useAuthStore((state) => state.logout)
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
-  const navigation = role === 'RECEPTIONIST'
+  const navigation = role === 'ADMIN'
+    ? [
+        { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
+        { to: '/admin/users', label: 'User management', icon: Users },
+        { to: '/admin/users/new', label: 'Create user', icon: Plus },
+        { to: '/admin/parcels', label: 'Parcel monitoring', icon: Package },
+      ]
+    : role === 'RECEPTIONIST'
     ? [
         { to: '/receptionist', label: 'Overview', icon: LayoutDashboard, end: true },
         { to: '/receptionist/parcels', label: 'All parcels', icon: Search },

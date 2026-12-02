@@ -4,6 +4,13 @@ export const authApi = {
   login: (credentials) => api.post('/api/v1/auth/login', credentials).then(({ data }) => data),
 }
 
+export const userApi = {
+  create: (request) => api.post('/api/v1/users', request).then(({ data }) => data),
+  get: (userId) => api.get(`/api/v1/users/${userId}`).then(({ data }) => data),
+  setActive: (userId, active) => api.patch(`/api/v1/users/${userId}/active`, { active }).then(({ data }) => data),
+  setRole: (userId, role) => api.put(`/api/v1/users/${userId}/role`, { role }).then(({ data }) => data),
+}
+
 export const parcelApi = {
   mine: (page = 0, size = 5) => api.get('/api/v1/parcels/my', { params: { page, size } }).then(({ data }) => data),
   list: (options = {}, legacySize) => {

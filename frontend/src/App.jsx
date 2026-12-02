@@ -2,6 +2,11 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/app-shell.jsx'
 import { LoginPage } from './features/auth/login-page.jsx'
 import { DashboardPage } from './features/dashboard/dashboard-page.jsx'
+import { AdminOverviewPage } from './features/admin/overview-page.jsx'
+import { AdminUsersPage } from './features/admin/users-page.jsx'
+import { AdminCreateUserPage } from './features/admin/create-user-page.jsx'
+import { AdminParcelMonitoringPage } from './features/admin/parcel-monitoring-page.jsx'
+import { AdminParcelDetailsPage } from './features/admin/parcel-details-page.jsx'
 import { StudentParcelDetailsPage } from './features/student/student-parcel-details-page.jsx'
 import { OverviewPage } from './features/receptionist/overview-page.jsx'
 import { ParcelListPage } from './features/receptionist/parcel-list-page.jsx'
@@ -24,7 +29,11 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/admin" element={<ProtectedRoute allowedRole="ADMIN"><AppShell role="ADMIN" /></ProtectedRoute>}>
-          <Route index element={<DashboardPage role="ADMIN" />} />
+          <Route index element={<AdminOverviewPage />} />
+          <Route path="users" element={<AdminUsersPage />} />
+          <Route path="users/new" element={<AdminCreateUserPage />} />
+          <Route path="parcels" element={<AdminParcelMonitoringPage />} />
+          <Route path="parcels/:parcelId" element={<AdminParcelDetailsPage />} />
         </Route>
         <Route path="/student" element={<ProtectedRoute allowedRole="STUDENT"><AppShell role="STUDENT" /></ProtectedRoute>}>
           <Route index element={<DashboardPage role="STUDENT" />} />
