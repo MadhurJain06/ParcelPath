@@ -29,6 +29,20 @@ Notification Service stores in-app parcel-ready notices. Parcel Service's transa
 
 The Gateway is the public entry point at port 8080. It routes auth/users to User Service, parcels (including public pickup operations) to Parcel Service, and notifications to Notification Service. Pickup Service and all `/internal/**` endpoints have no Gateway route. The Gateway forwards JWTs unchanged; business services continue to enforce authentication and authorization. Micrometer Tracing with Brave propagates W3C trace context through Gateway and observation-aware Parcel Service `RestClient` calls. Outbox delivery runs asynchronously, so each dispatch attempt starts a delivery trace that continues into Notification Service rather than reusing the original `/ready` request span. Trace and span IDs are included in structured logs; tokens, passwords, OTPs, and service secrets are not logged.
 
+### Run the containerized stack
+
+The root Compose project builds the six Java applications from the shared multi-stage `services/Dockerfile`, builds the frontend with Node 22, and serves it through Nginx. Copy `.env.example` to `.env` if needed and preserve the existing database passwords and secret values. Compose overrides host-only service URLs with Docker DNS; the root `.env` is not copied into any image. The frontend uses same-origin `/api` requests, which Nginx forwards only to API Gateway.
+
+```powershell
+docker compose config --quiet
+docker compose up --build -d --wait
+docker compose ps
+```
+
+Open the frontend at `http://localhost:5173`, Gateway at `http://localhost:8080`, Eureka at `http://localhost:8761`, and Zipkin at `http://localhost:9411/zipkin`. PostgreSQL, Eureka, Zipkin, Gateway, and frontend host bindings are restricted to loopback; business-service ports are not published. Compose explicitly uses project `parcelpath` and volume `parcelpath_postgres_data`, mounted at `/var/lib/postgresql/data`. The database initialization script only runs against an empty data directory. Do not use `docker compose down -v`, remove the volume, or change its name. To stop the stack while retaining the database, use `docker compose stop`.
+
+The existing host-based workflow remains available. To use Maven/Vite processes instead of their containers while retaining PostgreSQL, Zipkin, and Eureka in Compose, run `docker compose stop frontend api-gateway user-service parcel-service pickup-service notification-service`; then follow the local startup steps below. Host-run services continue using the `localhost` URLs from `.env` and `application.properties`.
+
 ### Start discovery and Gateway locally
 
 Set `EUREKA_DEFAULT_ZONE=http://localhost:8761/eureka/` and `ZIPKIN_ENDPOINT=http://localhost:9411/api/v2/spans` in root `.env` (these defaults are suitable when Java services run directly on the host). Start PostgreSQL and Zipkin with `docker compose up -d postgres zipkin`. Start Eureka with `mvn spring-boot:run` from `services/eureka-server`; start each business service from its own directory, then start `mvn spring-boot:run` from `services/api-gateway`. Eureka UI is at `http://localhost:8761`, Zipkin UI at `http://localhost:9411/zipkin`, and API requests use `http://localhost:8080`. The four service ports (8081–8084) remain available for direct debugging. Java services are launched via Maven.

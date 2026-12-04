@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+**/target
+**/build
+**/node_modules
+**/dist
+**/src/test
+frontend
+database
+load-tests
+*.log

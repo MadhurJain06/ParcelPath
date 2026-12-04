@@ -1,6 +1,6 @@
 # ParcelPath Frontend
 
-React 19 + Vite frontend foundation for Admin, Receptionist, and Student users. The app calls the backend only through API Gateway at `http://localhost:8080`.
+React 19 + Vite frontend foundation for Admin, Receptionist, and Student users. The app calls the backend only through API Gateway. Local Vite development uses `http://localhost:8080`; the container image uses same-origin `/api` requests proxied by Nginx to API Gateway.
 
 ## Start
 
@@ -28,6 +28,10 @@ src/
 ```
 
 Build for production with `npm run build`; preview that build with `npm run preview`.
+
+## Container image
+
+The root Compose project builds this directory with the multi-stage `Dockerfile`: Node 22 builds the static assets and Nginx serves them on container port 80. Nginx proxies `/api/` to `api-gateway:8080` on the Compose network. The browser receives no internal service URLs or secrets. The Docker build passes `VITE_API_BASE_URL=/`; the `.env` file is excluded from the build context. Use root-level `docker compose up --build -d --wait` to run the complete containerized stack.
 
 The Receptionist workspace implements overview counts, paginated parcel search/filter, parcel registration, details/history, mark-ready, and pickup verification. It integrates with the existing public Parcel APIs through Gateway only. The overview gets exact status counts from filtered list totals; because no global updated-parcels feed exists, its activity panel is explicitly limited to the histories of the five newest parcels. Student OTP issuance remains on the Student workflow; this Receptionist interface never requests or stores OTPs beyond the active verification dialog's in-memory state.
 

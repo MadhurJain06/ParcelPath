@@ -1,4 +1,6 @@
-﻿services:
+name: parcelpath
+
+services:
   postgres:
     image: postgres:17
     container_name: parcelpath-postgres
@@ -12,17 +14,192 @@
       PICKUP_DB_PASSWORD: ${PICKUP_DB_PASSWORD:?Set PICKUP_DB_PASSWORD in .env}
       NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?Set NOTIFICATION_DB_PASSWORD in .env}
     ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./database/init:/docker-entrypoint-initdb.d
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   zipkin:
     image: openzipkin/zipkin:3.5.1
     container_name: parcelpath-zipkin
     restart: unless-stopped
     ports:
-      - "${ZIPKIN_HOST_PORT:-9411}:9411"
+      - "127.0.0.1:${ZIPKIN_HOST_PORT:-9411}:9411"
+
+  eureka-server:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        APP_MODULE: services/eureka-server
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8761"
+    ports:
+      - "127.0.0.1:8761:8761"
+
+  user-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        APP_MODULE: services/user-service
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8081"
+      USER_DB_URL: jdbc:postgresql://postgres:5432/parcelpath_users
+      USER_DB_USERNAME: ${USER_DB_USERNAME:-user_service}
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:?Set USER_DB_PASSWORD in .env}
+      JWT_SECRET_BASE64: ${JWT_SECRET_BASE64:?Set JWT_SECRET_BASE64 in .env}
+      JWT_ISSUER: ${JWT_ISSUER:-http://parcelpath.local/user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-parcelpath-api}
+      JWT_TTL: ${JWT_TTL:-PT1H}
+      PASSWORD_BCRYPT_STRENGTH: ${PASSWORD_BCRYPT_STRENGTH:-12}
+      BOOTSTRAP_ADMIN_ENABLED: ${BOOTSTRAP_ADMIN_ENABLED:-false}
+      BOOTSTRAP_ADMIN_UNIVERSITY_ID: ${BOOTSTRAP_ADMIN_UNIVERSITY_ID:-}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_DISPLAY_NAME: ${BOOTSTRAP_ADMIN_DISPLAY_NAME:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+      TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+      STRUCTURED_LOG_FORMAT: ${STRUCTURED_LOG_FORMAT:-logstash}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+
+  parcel-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        APP_MODULE: services/parcel-service
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8082"
+      PARCEL_DB_URL: jdbc:postgresql://postgres:5432/parcelpath_parcels
+      PARCEL_DB_USERNAME: ${PARCEL_DB_USERNAME:-parcel_service}
+      PARCEL_DB_PASSWORD: ${PARCEL_DB_PASSWORD:?Set PARCEL_DB_PASSWORD in .env}
+      JWT_SECRET_BASE64: ${JWT_SECRET_BASE64:?Set JWT_SECRET_BASE64 in .env}
+      JWT_ISSUER: ${JWT_ISSUER:-http://parcelpath.local/user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-parcelpath-api}
+      PARCEL_IDEMPOTENCY_HMAC_SECRET_BASE64: ${PARCEL_IDEMPOTENCY_HMAC_SECRET_BASE64:?Set PARCEL_IDEMPOTENCY_HMAC_SECRET_BASE64 in .env}
+      PICKUP_SERVICE_URL: http://pickup-service:8083
+      NOTIFICATION_SERVICE_URL: http://notification-service:8084
+      NOTIFICATION_OUTBOX_POLL_INTERVAL: ${NOTIFICATION_OUTBOX_POLL_INTERVAL:-1000}
+      PARCELPATH_INTERNAL_SERVICE_TOKEN: ${PARCELPATH_INTERNAL_SERVICE_TOKEN:?Set PARCELPATH_INTERNAL_SERVICE_TOKEN in .env}
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+      TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+      STRUCTURED_LOG_FORMAT: ${STRUCTURED_LOG_FORMAT:-logstash}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      pickup-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+
+  pickup-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        APP_MODULE: services/pickup-service
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8083"
+      PICKUP_DB_URL: jdbc:postgresql://postgres:5432/parcelpath_pickups
+      PICKUP_DB_USERNAME: ${PICKUP_DB_USERNAME:-pickup_service}
+      PICKUP_DB_PASSWORD: ${PICKUP_DB_PASSWORD:?Set PICKUP_DB_PASSWORD in .env}
+      PICKUP_OTP_HMAC_SECRET_BASE64: ${PICKUP_OTP_HMAC_SECRET_BASE64:?Set PICKUP_OTP_HMAC_SECRET_BASE64 in .env}
+      PICKUP_OTP_ENCRYPTION_KEY_BASE64: ${PICKUP_OTP_ENCRYPTION_KEY_BASE64:?Set PICKUP_OTP_ENCRYPTION_KEY_BASE64 in .env}
+      PICKUP_IDEMPOTENCY_HMAC_SECRET_BASE64: ${PICKUP_IDEMPOTENCY_HMAC_SECRET_BASE64:?Set PICKUP_IDEMPOTENCY_HMAC_SECRET_BASE64 in .env}
+      PARCELPATH_INTERNAL_SERVICE_TOKEN: ${PARCELPATH_INTERNAL_SERVICE_TOKEN:?Set PARCELPATH_INTERNAL_SERVICE_TOKEN in .env}
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+      TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+      STRUCTURED_LOG_FORMAT: ${STRUCTURED_LOG_FORMAT:-logstash}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        APP_MODULE: services/notification-service
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8084"
+      NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/parcelpath_notifications
+      NOTIFICATION_DB_USERNAME: ${NOTIFICATION_DB_USERNAME:-notification_service}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?Set NOTIFICATION_DB_PASSWORD in .env}
+      JWT_SECRET_BASE64: ${JWT_SECRET_BASE64:?Set JWT_SECRET_BASE64 in .env}
+      JWT_ISSUER: ${JWT_ISSUER:-http://parcelpath.local/user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-parcelpath-api}
+      PARCELPATH_INTERNAL_SERVICE_TOKEN: ${PARCELPATH_INTERNAL_SERVICE_TOKEN:?Set PARCELPATH_INTERNAL_SERVICE_TOKEN in .env}
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+      TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+      STRUCTURED_LOG_FORMAT: ${STRUCTURED_LOG_FORMAT:-logstash}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        APP_MODULE: services/api-gateway
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8080"
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+      TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+      STRUCTURED_LOG_FORMAT: ${STRUCTURED_LOG_FORMAT:-logstash}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      parcel-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
 
 volumes:
   postgres_data:
+    name: parcelpath_postgres_data
